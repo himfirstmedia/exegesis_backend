@@ -65,6 +65,32 @@ test('extracts the editor fields, Strong’s labels and cross-reference ranges',
   ]);
 });
 
+test.each(['Section 2 – Explaination', 'Section 2 –'])(
+  'imports Numbers-style headings and unlabeled cross-reference commentary with %s',
+  section => {
+    const text = document()
+      .replace('Section2. Explanation', section)
+      .replace('Practical Introduction', 'Verses Introduction')
+      .replace('Insight: God is sovereign.', 'God is sovereign.')
+      .replace("Insight: God's wisdom exceeds ours.", ":n God's wisdom exceeds ours.");
+    const [entry] = parseExplanationDocument(text, { isVerse });
+    expect(entry.exegesis.explanationText).toMatch(/^Solomon describes/);
+    expect(entry.studyMetadata.introduction).toBe('Many people struggle with uncertainty.');
+    expect(entry.crossReferences).toEqual([
+      expect.objectContaining({ referenceText: 'Our God is in heaven; He does as He pleases.', commentary: 'God is sovereign.' }),
+      expect.objectContaining({ verseEnd: 33, referenceText: 'They cannot meet as equals.', commentary: "God's wisdom exceeds ours." }),
+    ]);
+  },
+);
+
+test('rejects a wrapped Scripture quotation with no cross-reference commentary', () => {
+  const reference = { bookName: 'Psalms', chapter: 115, verseNumber: 3 };
+  const wrapped = isVerse.quotation(reference).replace(/; */, ';\n');
+  expect(wrapped).toContain('\n');
+  const text = document().replace('Our God is in heaven; He does as He pleases.\nInsight: God is sovereign.', wrapped);
+  expect(() => parseExplanationDocument(text, { isVerse })).toThrow('Missing cross-reference insight: Psalm 115:3 (BSB).');
+});
+
 test.each(['BSB', '(BSB)', '— Berean Standard Bible'])('accepts mixed document headings with the %s edition label', edition => {
   const judges = document().replace('Ecclesiastes 6:10 (BSB)', `Judges 1:1 ${edition}`)
     .replace('Section2. Explanation', 'Section Section 2. Explanation')
