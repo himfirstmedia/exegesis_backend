@@ -70,6 +70,7 @@ describe('field-safe exegesis translation', () => {
       verseStart: 1,
       lang: 'es',
     });
+    if (!('data' in result) || !result.data) throw new Error(result.message);
 
     const stored = prismaMock.exegesisSession.create.mock.calls[0][0].data;
     expect(JSON.parse(stored.lookPromptsJson)[0]).toBe(

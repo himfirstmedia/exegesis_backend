@@ -1,11 +1,13 @@
 import express from "express";
 import * as adminController from "./controller.js";
+import labStudies from "../exegesis/adminStudiesRoute.js";
 import {
   authenticate,
   requireAdmin,
 } from "../../middlewares/auth.middleware.js";
 
 const router = express.Router();
+router.use("/lab-studies", labStudies);
 
 router.post(
   "/get-users-by-admin",

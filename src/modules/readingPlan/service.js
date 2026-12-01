@@ -6,6 +6,17 @@ import { changedFields } from "../../utils/rowPatch.js";
 import { cache } from "../../services/cacheService.js";
 import { translateText, translateMany } from "../../utils/translator.js";
 import { utcToday } from "../../utils/dates.js";
+import { assignmentChapters, assignmentContains, catalogPassages } from "../exegesis/catalog.js";
+import { labPlanConflict, publishedLabStudies } from "./labStudies.js";
+
+const planTransaction = async action => {
+  try {
+    return await prisma.$transaction(action, { isolationLevel: "Serializable" });
+  } catch (error) {
+    if (error?.code === "P2034") return { status: 409, message: "The reading plan changed. Reload and try again." };
+    throw error;
+  }
+};
 
 export const createReadingPlan = async (data, userId) => {
   const {
@@ -51,8 +62,12 @@ export const deleteReadingPlan = async (data) => {
   const { planId } = data;
   if (!planId) return { status: 400, message: "Plan ID is required" };
 
-  await prisma.readingPlan.delete({ where: { planId } });
-  return { status: 200, message: "Reading plan deleted successfully" };
+  return planTransaction(async db => {
+    const studies = await publishedLabStudies(db, planId);
+    if (studies.length) return labPlanConflict(studies);
+    await db.readingPlan.delete({ where: { planId } });
+    return { status: 200, message: "Reading plan deleted successfully" };
+  });
 };
 
 export const addDailyAssignment = async (data, userId) => {
@@ -63,8 +78,10 @@ export const addDailyAssignment = async (data, userId) => {
       message: "planId, dayNumber, and chapters are required",
     };
 
-  const assignment = await prisma.dailyAssignment.create({
-    data: {
+  return planTransaction(async db => {
+    const studies = (await publishedLabStudies(db, planId)).filter(study => catalogPassages(study)[dayNumber - 1]);
+    if (studies.length) return labPlanConflict(studies);
+    const assignment = await db.dailyAssignment.create({ data: {
       planId,
       dayNumber,
       title,
@@ -73,14 +90,9 @@ export const addDailyAssignment = async (data, userId) => {
         ? JSON.stringify(reflectionQuestions)
         : null,
       createdBy: userId,
-    },
+    } });
+    return { status: 200, message: "Daily assignment added successfully", data: serializeBigInt(assignment) };
   });
-
-  return {
-    status: 200,
-    message: "Daily assignment added successfully",
-    data: serializeBigInt(assignment),
-  };
 };
 
 export const addQuizQuestions = async (data, userId) => {
@@ -859,14 +871,18 @@ export const updateReadingPlan = async (data, userId) => {
   if (category !== undefined) updateData.category = category;
   if (difficulty !== undefined) updateData.difficulty = difficulty;
   if (isActive !== undefined) updateData.isActive = isActive;
-  const plan = await patchReadingContent(prisma.readingPlan, { planId }, updateData, userId);
-  if (!plan) return { status: 404, message: "Reading plan not found" };
-
-  return {
-    status: 200,
-    message: "Reading plan updated successfully",
-    data: serializeBigInt(plan),
+  const update = async db => {
+    if (isActive === false || totalDays) {
+      const studies = (await publishedLabStudies(db, planId)).filter(study =>
+        isActive === false || catalogPassages(study).length > totalDays
+      );
+      if (studies.length) return labPlanConflict(studies);
+    }
+    const plan = await patchReadingContent(db.readingPlan, { planId }, updateData, userId);
+    if (!plan) return { status: 404, message: "Reading plan not found" };
+    return { status: 200, message: "Reading plan updated successfully", data: serializeBigInt(plan) };
   };
+  return isActive === false || totalDays ? planTransaction(update) : update(prisma);
 };
 
 export const updateQuizQuestion = async (data, userId) => {
@@ -908,14 +924,23 @@ export const updateDailyAssignment = async (data, userId) => {
     updateData.reflectionQuestions = reflectionQuestions
       ? JSON.stringify(reflectionQuestions)
       : null;
-  const assignment = await patchReadingContent(prisma.dailyAssignment, { id: BigInt(assignmentId) }, updateData, userId);
-  if (!assignment) return { status: 404, message: "Daily assignment not found" };
-
-  return {
-    status: 200,
-    message: "Daily assignment updated successfully",
-    data: serializeBigInt(assignment),
+  const where = { id: BigInt(assignmentId) };
+  const update = async db => {
+    if (chapters) {
+      const current = await db.dailyAssignment.findUnique({ where });
+      if (!current) return { status: 404, message: "Daily assignment not found" };
+      const updatedChapters = assignmentChapters(updateData);
+      const studies = (await publishedLabStudies(db, current.planId)).filter(study => {
+        const passage = catalogPassages(study)[current.dayNumber - 1];
+        return passage && !assignmentContains(updatedChapters, passage);
+      });
+      if (studies.length) return labPlanConflict(studies);
+    }
+    const assignment = await patchReadingContent(db.dailyAssignment, where, updateData, userId);
+    if (!assignment) return { status: 404, message: "Daily assignment not found" };
+    return { status: 200, message: "Daily assignment updated successfully", data: serializeBigInt(assignment) };
   };
+  return chapters ? planTransaction(update) : update(prisma);
 };
 
 export const getPlanDetail = async (data, userId = null) => {

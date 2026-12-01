@@ -13,6 +13,7 @@ import {
 
 jest.mock('../../../config/db.js', () => {
   const prisma = {
+    labStudy: { findUnique: jest.fn() },
     exegesisSession: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -376,6 +377,19 @@ test('Apply, completion and Ledger refuse sessions not owned by the caller', asy
 });
 
 describe('session passage matching', () => {
+  test('checks the current published passage and creates its reader session in a serializable transaction', async () => {
+    const passage = { bookName: 'John', chapter: 3, verseStart: 16, verseEnd: 16 };
+    const body = { ...passage, createNew: true, labStudyId: 'study-1', labStudyPosition: 0 };
+    prisma.labStudy.findUnique.mockResolvedValue({ active: true, sessions: [passage] });
+    prisma.exegesisSession.create.mockResolvedValue(session);
+    expect((await startSession('user-1', body)).status).toBe(200);
+    expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+    expect(prisma.exegesisSession.create).toHaveBeenCalledTimes(1);
+    prisma.labStudy.findUnique.mockResolvedValue({ active: true, sessions: [] });
+    expect((await startSession('user-1', body)).status).toBe(400);
+    expect(prisma.exegesisSession.create).toHaveBeenCalledTimes(1);
+  });
+
   test('resumes only the exact requested passage', async () => {
     prisma.exegesisSession.findFirst.mockResolvedValue(session);
 

@@ -40,3 +40,18 @@ test('reports unfinished sessions by their passage position', async () => {
     completedPositions: [], inProgressPositions: [1],
   })]);
 });
+
+test('reads assignments through an explicit plan link while keeping progress under the study ID', async () => {
+  const passage = { bookName: 'Psalms', chapter: 42, verseStart: 1, verseEnd: 5, reference: 'Psalms 42:1–5' };
+  prisma.labStudy.findMany.mockResolvedValue([{
+    id: 'lab-edition-2', pathway: 'reading-plan', readingPlanId: 'plan', active: true, revision: 3, sessions: [passage],
+  }]);
+  prisma.readingPlan.findMany.mockResolvedValue([{
+    planId: 'plan', title: 'Hope', dailyAssignments: [{ dayNumber: 1, chaptersJson: '[{"book":"Psalm","chapter":42}]' }],
+  }]);
+  prisma.exegesisSession.findMany.mockResolvedValue([{ labStudyId: 'lab-edition-2', labStudyPosition: 0, completed: true }]);
+  const [study] = await listLabStudies('reader-1');
+  expect(study).toMatchObject({ id: 'lab-edition-2', firstPassage: { ...passage, assignedReading: 'Psalm 42' }, completedPositions: [0] });
+  expect(study).not.toHaveProperty('revision');
+  expect(study).not.toHaveProperty('readingPlanId');
+});

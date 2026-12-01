@@ -910,7 +910,13 @@ model LabStudy {
   scope    String
   sessions Json
   active   Boolean @default(true)
+  readingPlanId String? @map("reading_plan_id")
+  archivedAt DateTime? @map("archived_at")
+  revision Int @default(0)
+  createdOn DateTime? @default(now()) @map("created_on")
+  updatedOn DateTime? @default(now()) @updatedAt @map("updated_on")
 
+  @@index([readingPlanId, active])
   @@map("lab_studies")
 }
 

@@ -142,12 +142,6 @@ export const startSession = async (userId, body) => {
     if (typeof labStudyId !== 'string' || !Number.isSafeInteger(labStudyPosition) || labStudyPosition < 0) {
       return { status: 400, message: 'Choose a valid Lab study session' };
     }
-    const study = await prisma.labStudy.findUnique({ where: { id: labStudyId } });
-    const selected = study?.active && Array.isArray(study.sessions) ? study.sessions[labStudyPosition] : null;
-    if (!selected || selected.bookName !== normalizedBookName || String(selected.chapter) !== String(normalizedChapter) ||
-        String(selected.verseStart) !== String(normalizedVerseStart) || String(selected.verseEnd) !== String(normalizedVerseEnd)) {
-      return { status: 400, message: 'This passage is no longer available for that Lab study' };
-    }
     studyContext = { labStudyId, labStudyPosition };
   }
 
@@ -155,51 +149,61 @@ export const startSession = async (userId, body) => {
     ? `${normalizedBookName} ${chapter}:${verseStart}${normalizedVerseEnd !== null && normalizedVerseEnd !== normalizedVerseStart ? `-${verseEnd}` : ''}`
     : `${normalizedBookName} ${chapter}`;
 
-  // Legacy callers may continue a draft, but only for the exact requested
-  // passage. createNew always creates a separate draft for that passage.
-  if (!createNew) {
-    const existing = await prisma.exegesisSession.findFirst({
-      where: {
+  async function start(db) {
+    if (studyContext) {
+      const study = await db.labStudy.findUnique({ where: { id: labStudyId } });
+      const selected = study?.active && Array.isArray(study.sessions) ? study.sessions[labStudyPosition] : null;
+      if (!selected || selected.bookName !== normalizedBookName || String(selected.chapter) !== String(normalizedChapter) ||
+          String(selected.verseStart) !== String(normalizedVerseStart) || String(selected.verseEnd) !== String(normalizedVerseEnd)) {
+        return { status: 400, message: 'This passage is no longer available for that Lab study' };
+      }
+    }
+
+    // Legacy callers may continue a draft, but only for the exact requested
+    // passage. createNew always creates a separate draft for that passage.
+    if (!createNew) {
+      const existing = await db.exegesisSession.findFirst({
+        where: {
+          userId,
+          completed: false,
+          bookName: normalizedBookName,
+          chapter: normalizedChapter,
+          verseStart: normalizedVerseStart,
+          verseEnd: normalizedVerseEnd,
+          ...(studyContext ?? { labStudyId: null }),
+        },
+        orderBy: [{ updatedOn: 'desc' }, { id: 'desc' }],
+      });
+      if (existing) return { status: 200, message: 'Continuing existing session', session: existing };
+    }
+
+    const session = await db.exegesisSession.create({
+      data: {
         userId,
-        completed: false,
+        passageRef,
         bookName: normalizedBookName,
         chapter: normalizedChapter,
         verseStart: normalizedVerseStart,
         verseEnd: normalizedVerseEnd,
-        ...(studyContext ?? { labStudyId: null }),
+        ...studyContext,
+        currentStage: 'look',
+        artifactVersion: 2,
+        lookPromptsJson: JSON.stringify(LOOK_PROMPTS),
       },
-      orderBy: [{ updatedOn: 'desc' }, { id: 'desc' }],
     });
-
-    if (existing) {
-      return {
-        status: 200,
-        message: 'Continuing existing session',
-        data: await translateSessionPrompts(serializeBigInt(existing), body?.lang),
-      };
-    }
+    return { status: 200, message: 'Exegesis session started', session };
   }
 
-  const session = await prisma.exegesisSession.create({
-    data: {
-      userId,
-      passageRef,
-      bookName: normalizedBookName,
-      chapter: normalizedChapter,
-      verseStart: normalizedVerseStart,
-      verseEnd: normalizedVerseEnd,
-      ...studyContext,
-      currentStage: 'look',
-      artifactVersion: 2,
-      lookPromptsJson: JSON.stringify(LOOK_PROMPTS),
-    },
-  });
-
-  return {
-    status: 200,
-    message: 'Exegesis session started',
-    data: await translateSessionPrompts(serializeBigInt(session), body?.lang),
-  };
+  try {
+    // Coordinate with published edits that check for progress before reusing a position.
+    const { session, ...result } = studyContext
+      ? await prisma.$transaction(start, { isolationLevel: 'Serializable' })
+      : await start(prisma);
+    return session ? { ...result, data: await translateSessionPrompts(serializeBigInt(session), body?.lang) } : result;
+  } catch (error) {
+    if (studyContext && error?.code === 'P2034') return { status: 409, message: 'The Lab study changed. Reopen it and try again.' };
+    throw error;
+  }
 };
 
 export const getLabSetupStatus = async (userId, expectedUserId) => {
