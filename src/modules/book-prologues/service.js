@@ -7,6 +7,29 @@ import { withContentLanguage } from '../../utils/contentLanguage.js';
 import { requestOverviewPackPublication } from './pack-worker.js';
 import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
 
+// Admin list cards only need a small, stable subset. Keeping this separate from
+// the full record prevents long prose and chapter events from being serialized
+// for every card request.
+const LIST_SELECT = {
+  bookName: true,
+  title: true,
+  summary: true,
+  author: true,
+  keyTheme: true,
+  chapters: true,
+  createdBy: true,
+  updatedBy: true,
+  createdOn: true,
+  updatedOn: true,
+};
+const LIST_SUMMARY_CHARS = 280;
+const USER_NAME_SELECT = { id: true, firstName: true, lastName: true, username: true };
+
+const truncate = (value, max = LIST_SUMMARY_CHARS) =>
+  typeof value === 'string' && value.length > max ? `${value.slice(0, max).trimEnd()}…` : value;
+const displayUserName = (user) =>
+  user ? `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.username : null;
+
 const TRANSLATABLE_FIELDS = [
   'title',
   'summary',
@@ -146,6 +169,12 @@ const translateBookPrologue = async (prologue, lang = 'en') => {
         addEntry(item.title, value => {
           item.title = value;
         });
+        if (Array.isArray(item.details)) {
+          item.details = [...item.details];
+          item.details.forEach((detail, index) => {
+            addEntry(detail, value => { item.details[index] = value; });
+          });
+        }
       }
     });
   }
@@ -198,6 +227,7 @@ export const getAllBookPrologues = async (body) => {
       }
     : {};
 
+  const compact = body?.compact === true;
   const [data, total] = await Promise.all([
     prisma.bookPrologue.findMany({
       where,
@@ -205,9 +235,35 @@ export const getAllBookPrologues = async (body) => {
       orderBy: [{ sortOrder: 'asc' }, { bookName: 'asc' }],
       skip: page * pageSize,
       take: pageSize,
+      ...(compact ? { select: LIST_SELECT } : {}),
     }),
     prisma.bookPrologue.count({ where }),
   ]);
+
+  if (compact) {
+    const userIds = [...new Set(data.flatMap(item => [item.createdBy, item.updatedBy]).filter(Boolean))];
+    const users = userIds.length
+      ? await prisma.systemUser.findMany({ where: { id: { in: userIds } }, select: USER_NAME_SELECT })
+      : [];
+    const names = new Map(users.map(user => [user.id, displayUserName(user)]));
+    const cards = data.map(item => ({
+      bookName: item.bookName,
+      title: item.title,
+      summary: truncate(item.summary),
+      author: item.author,
+      keyTheme: item.keyTheme,
+      chapters: item.chapters,
+      createdOn: item.createdOn,
+      updatedOn: item.updatedOn,
+      createdByName: names.get(item.createdBy) || null,
+      updatedByName: names.get(item.updatedBy) || null,
+    }));
+    return {
+      status: 200,
+      message: 'Book prologues fetched',
+      data: { data: cards, total, hasNext: (page + 1) * pageSize < total },
+    };
+  }
 
   const serialized = data.map(item => serializeBigInt(item));
   const includeSource =
@@ -291,7 +347,7 @@ export const upsertBookPrologue = async (userId, body) => {
     ? await prisma.bookPrologue.update({ where, data: { ...patch, updatedBy: userId } })
     : await prisma.bookPrologue.upsert({
         where,
-        create: { bookName, ...data, createdBy: userId, updatedBy: userId },
+        create: { bookName, ...data, sortOrder: CANONICAL_BOOK_ORDER.indexOf(bookName), createdBy: userId, updatedBy: userId },
         update: { ...supplied, updatedBy: userId },
       });
 

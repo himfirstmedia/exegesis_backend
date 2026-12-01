@@ -12,9 +12,9 @@ const prisma = new PrismaClient();
  * Or: npm run seed:tester-admin-claire
  */
 async function main() {
-  const email = "claire.admin@gmail.com";
-  const username = "claire.admin";
-  const plainPassword = "claire.admin";
+  const email = "bridget.admin@gmail.com";
+  const username = "bridget.admin";
+  const plainPassword = "bridget.admin";
 
   const hashedPassword = await bcrypt.hash(plainPassword, 10);
 
@@ -22,7 +22,7 @@ async function main() {
     username,
     email,
     password: hashedPassword,
-    firstName: "Claire",
+    firstName: "Bridget",
     lastName: "Admin",
     phoneNumber: "",
     gender: "Not specified",
@@ -36,23 +36,32 @@ async function main() {
     accountStatus: "active",
   };
 
-  const existingByEmail = await prisma.systemUser.findUnique({ where: { email } });
+  const existingByEmail = await prisma.systemUser.findUnique({
+    where: { email },
+  });
 
   if (existingByEmail) {
     await prisma.systemUser.update({ where: { id: existingByEmail.id }, data });
     console.log(`Updated tester admin: ${email} (${username})`);
   } else {
-    const existingByUsername = await prisma.systemUser.findUnique({ where: { username } });
+    const existingByUsername = await prisma.systemUser.findUnique({
+      where: { username },
+    });
     if (existingByUsername) {
-      await prisma.systemUser.update({ where: { id: existingByUsername.id }, data });
-      console.log(`Updated tester admin (matched username): ${email} (${username})`);
+      await prisma.systemUser.update({
+        where: { id: existingByUsername.id },
+        data,
+      });
+      console.log(
+        `Updated tester admin (matched username): ${email} (${username})`,
+      );
     } else {
       await prisma.systemUser.create({ data });
       console.log(`Created tester admin: ${email} (${username})`);
     }
   }
 
-  console.log("Credentials: claire.admin@gmail.com / claire.admin");
+  console.log("Credentials: bridget.admin@gmail.com / bridget.admin");
   console.log("Role: ADMIN (verified, active, no forced password change)");
   console.log("No email message queued or sent.");
 }

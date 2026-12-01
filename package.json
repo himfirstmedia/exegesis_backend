@@ -32,6 +32,7 @@
     "seed-devotions": "node prisma/seed-devotions.js",
     "seed-trivia": "node prisma/seed-trivia.js",
     "seed-book-prologues": "node prisma/seed-book-prologues.js",
+    "import-book-overviews": "node scripts/import-book-overviews.mjs",
     "seed:book-prologue-titles": "node scripts/seed-book-prologue-titles.mjs",
     "seed:tester-admin-claire": "node src/modules/admin/create-claire-admin.js",
     "seed-daily-exegesis": "node prisma/seed-daily-exegesis.js",

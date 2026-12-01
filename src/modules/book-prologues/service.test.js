@@ -14,6 +14,7 @@ jest.mock('../../config/db.js', () => ({
       update: jest.fn(),
       delete: jest.fn(),
     },
+    systemUser: { findMany: jest.fn() },
   },
 }));
 
@@ -95,6 +96,31 @@ describe('prologue titles and canonical book names', () => {
     prisma.bookPrologue.findMany.mockResolvedValue([source]);
     prisma.bookPrologue.count.mockResolvedValue(1);
     expect((await getAllBookPrologues({})).data.data[0].title).toBe('A New Title');
+  });
+
+  test('returns only card fields and resolved user names for a compact admin list', async () => {
+    const source = makePrologue({ summary: 'x'.repeat(400) });
+    prisma.bookPrologue.findMany.mockResolvedValue([source]);
+    prisma.bookPrologue.count.mockResolvedValue(1);
+    prisma.systemUser.findMany.mockResolvedValue([
+      { id: 'admin-1', firstName: 'Ada', lastName: 'Lovelace', username: 'ada' },
+    ]);
+
+    const result = await getAllBookPrologues({ compact: true });
+
+    expect(prisma.bookPrologue.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      select: expect.objectContaining({ bookName: true, summary: true, createdOn: true, updatedOn: true }),
+    }));
+    expect(result.data.data[0]).toMatchObject({
+      bookName: 'Genesis',
+      title: undefined,
+      createdByName: 'Ada Lovelace',
+      updatedByName: null,
+    });
+    expect(result.data.data[0].summary).toHaveLength(281);
+    expect(result.data.data[0]).not.toHaveProperty('background');
+    expect(result.data.data[0]).not.toHaveProperty('structure');
+    expect(result.data.data[0]).not.toHaveProperty('createdBy');
   });
 
   test('does not clear a saved title when an older client omits it', async () => {

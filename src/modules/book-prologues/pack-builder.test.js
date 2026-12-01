@@ -40,6 +40,20 @@ test('reads DB directly, omits private columns, translates quoted verse text whi
   expect(writeHeadingPackObject.mock.calls.at(-1)[0]).toBe(overviewManifestKey('fr'));
   expect(cache.acquireLock.mock.calls[0][0]).toBe('book-overview-pack:fr');
 });
+test('translates chapter event details and keeps their ranges', async () => {
+  prisma.bookPrologue.findMany.mockResolvedValue([{ ...row(), structure: [
+    { range: '1–11', title: 'Beginnings', details: ['Creation', 'The Flood'] },
+    { range: '', title: 'Overall progression', details: ['Creation to covenant'] },
+  ] }]);
+  const result = await buildOverviewPack('fr', { translate });
+  const pack = objects.get(overviewPackKey(result.revision, 'fr'));
+  expect(pack.books.Genesis.structure).toEqual([
+    { range: '1–11', title: 'traduit:Beginnings', details: ['traduit:Creation', 'traduit:The Flood'] },
+    { range: '', title: 'traduit:Overall progression', details: ['traduit:Creation to covenant'] },
+  ]);
+  expect(translate.mock.calls.flatMap(([texts]) => texts)).toEqual(expect.arrayContaining(['Creation', 'The Flood']));
+});
+
 test('English copies source without a provider and identical builds reuse immutable content', async () => {
   const first = await buildOverviewPack('en', { translate });
   expect(translate).not.toHaveBeenCalled();

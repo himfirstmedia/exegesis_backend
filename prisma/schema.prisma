@@ -1169,7 +1169,7 @@ model BookPrologue {
   background        String?
   lessons           String?
   chapters          Int?
-  structure         Json?    @map("structure") // [{ range, title }] — chapter-structure breakdown
+  structure         Json?    @map("structure") // [{ range, title, details?: string[] }] — chapter events and progression
   applications      Json?    @map("applications") // string[] — "Key Application for Today" bullets
   keyScripture      Json?    @map("key_scripture") // [{ bookName, chapter, verse, translation, reference, text }] — verses quoted in the overview (reference/text autofilled from selector)
   mainThemes        Json?    @map("main_themes")
