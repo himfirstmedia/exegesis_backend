@@ -1,4 +1,14 @@
 import { validUiText } from '../text-to-text-translation/ui-pack-data.js';
+import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
+
+const canonicalBooks = new Set(CANONICAL_BOOK_ORDER);
+
+// These chunks can occur on their own when the reader plan splits paragraphs.
+export function isLiteralOverviewChunk(text) {
+  if (/^[\s\d\p{P}\p{S}]+$/u.test(text)) return true;
+  const citation = /^((?:[1-3] )?[A-Za-z]+(?: [A-Za-z]+)*)[ \t]+\d+:\d+(?:[–—-]\d+(?::\d+)?)*(?:[ \t]+\([A-Z0-9-]{2,12}\))?$/.exec(text);
+  return citation !== null && canonicalBooks.has(citation[1]);
+}
 
 /** Derive names from the editor's people/author metadata, not arbitrary echoed prose. */
 function personNames(source) {

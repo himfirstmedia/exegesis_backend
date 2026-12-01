@@ -60,13 +60,19 @@ def table_rows(node):
             yield from table_rows(child)
 
 
+def is_decorative_marker(value):
+    return bool(re.fullmatch(r"(?::\s*)?\++|NEW TESTAMENT:", value.strip()))
+
+
 def prose_lines(node):
     tag = node[0]
     if tag == "table":
         return [" — ".join(cell for cell in row if cell) for row in table_rows(node)]
     if tag in {"ul", "ol"}:
         return [f"• {text(item)}" for item in elements(node) if text(item)]
-    return [text(node)] if text(node) else []
+    value = text(node)
+    value = "\n".join(line for line in value.splitlines() if not is_decorative_marker(line)).strip()
+    return [value] if value else []
 
 
 def prose(nodes):
@@ -116,7 +122,7 @@ def extract_book(book, nodes):
             field = headings[label]
         elif node[0] == "h1" and label.startswith("What Do We Learn"):
             field = "lessons"
-        elif field and label and not re.fullmatch(r"\++", label):
+        elif field and label and not is_decorative_marker(label):
             sections[field].append(node)
 
     chapter_nodes = sections["chapters"]

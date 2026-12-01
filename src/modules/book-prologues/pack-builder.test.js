@@ -5,7 +5,8 @@ jest.mock('../text-to-text-translation/service.js', () => ({ translateBatch: jes
 import { prisma } from '../../config/db.js';
 import { cache } from '../../services/cacheService.js';
 import { readHeadingPackObject, writeHeadingPackObject } from '../../services/objectStorage.js';
-import { makeOverviewSnapshot, overviewManifestKey, overviewPackKey, overviewBookKey, validTranslatedOverview, hashOverview, translatedOverviewFields } from './pack-data.js';
+import { makeOverviewSnapshot, overviewManifestKey, overviewPackKey, overviewBookKey, validTranslatedOverview, hashOverview, translatedOverviewFields, overviewFieldSignature } from './pack-data.js';
+import { buildReaderPlan } from '../reader-stream/plan.js';
 import { buildOverviewPack } from './pack-builder.js';
 
 let objects;
@@ -86,6 +87,27 @@ test('failed translations save successful chunks without replacing the live mani
   expect(writeHeadingPackObject.mock.calls.some(([key]) => key.endsWith('-partial.json'))).toBe(true);
   expect(objects.has(overviewManifestKey('fr'))).toBe(false);
   expect((await cache.acquireLock.mock.results[0].value).release).toHaveBeenCalled();
+});
+test('resumes existing checkpoints and preserves standalone citations and punctuation without provider calls', async () => {
+  const summary = 'An introduction.\n\nJob 1:21 (BSB)\n\nThe LORD gave.\n\n:++++++++';
+  prisma.bookPrologue.findMany.mockResolvedValue([row('Job', summary)]);
+  const snapshot = makeOverviewSnapshot([row('Job', summary)]);
+  const revision = snapshot.bookRevisions.Job;
+  const plan = buildReaderPlan(snapshot.books.Job, translatedOverviewFields, [], { chunkCharacters: 1500 });
+  objects.set(overviewBookKey(revision, 'es', true), {
+    revision, language: 'es', fields: overviewFieldSignature(translatedOverviewFields),
+    values: plan.jobs.map(({ text }) => {
+      if (text === 'Job 1:21 (BSB)') return 'Job 1:22 (BSB)';
+      if (text === ':++++++++' || text === 'The LORD gave.') return null;
+      return `traduit:${text}`;
+    }),
+  });
+  const translate = jest.fn().mockResolvedValue(['El SEÑOR dio.']);
+  const result = await buildOverviewPack('es', { translate });
+  expect(translate).toHaveBeenCalledTimes(1);
+  expect(translate).toHaveBeenCalledWith(['The LORD gave.'], 'es');
+  expect(objects.get(overviewPackKey(result.revision, 'es')).books.Job.summary)
+    .toBe('traduit:An introduction.\n\nJob 1:21 (BSB)\n\nEl SEÑOR dio.\n\n:++++++++');
 });
 test('checkpoints successful batch items before recovery and uses the free-mode retry adapter only for failures', async () => {
   const primary = jest.fn(async texts => texts.map(text => text === row().summary ? '' : `traduit:${text}`));

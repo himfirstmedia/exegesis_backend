@@ -576,8 +576,7 @@ const selectionText = value => {
 
 const ledgerArtifacts = session => ({
   content: artifactSections([
-    artifactSection('Selected verse', session.abideSelectedVerse),
-    artifactSection('Truth', session.abideTruth),
+    artifactText(session.abideTruth).trim(),
     artifactSection('Reflection', session.abideReflection),
   ]),
   observations: artifactSections([

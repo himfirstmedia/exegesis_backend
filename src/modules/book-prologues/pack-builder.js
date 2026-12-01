@@ -4,7 +4,7 @@ import { buildReaderPlan } from '../reader-stream/plan.js';
 import { translateBatch } from '../text-to-text-translation/service.js';
 import { protectUiText, abortable } from '../text-to-text-translation/ui-pack-translation.js';
 import { recoverOverviewTranslation } from './pack-recovery.js';
-import { overviewTranslationIssue } from './pack-translation.js';
+import { isLiteralOverviewChunk, overviewTranslationIssue } from './pack-translation.js';
 import { localizeBookNames } from '../../utils/localizedBookNames.js';
 import { defaultOverviewTitle } from './titles.js';
 import { overviewLanguages, overviewPackKey, overviewManifestKey, overviewBookKey,
@@ -101,7 +101,13 @@ export async function buildOverviewPack(language, options = {}) {
           const values = partial?.revision === bookRevision && partial.language === language &&
             partial.fields === signature && Array.isArray(partial.values) ? [...partial.values] : [];
           const rejections = new Map();
-          const valid = (index, value) => overviewTranslationIssue(plan.jobs[index], value, source, language) === null;
+          // Fill literals in place to keep existing checkpoint indexes stable.
+          const literals = plan.jobs.map(job => isLiteralOverviewChunk(job.text));
+          literals.forEach((literal, index) => {
+            if (literal) values[index] = plan.jobs[index].text;
+          });
+          const valid = (index, value) => literals[index] ||
+            overviewTranslationIssue(plan.jobs[index], value, source, language) === null;
           for (let start = 0; start < plan.jobs.length;) {
             check();
             const indexes = []; let characters = 0;

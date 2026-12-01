@@ -260,8 +260,8 @@ describe('Legacy Ledger save', () => {
       update: expect.objectContaining({ isPublished: false }),
     });
     const { create } = prisma.journalEntry.upsert.mock.calls[0][0];
-    expect(create.content).toContain('John 3:16');
-    expect(create.content).toContain('God’s love gives life.');
+    expect(create.content).toBe('God’s love gives life.\n\nReflection:\nI can receive rather than earn this gift.');
+    expect(create).toMatchObject({ bookName: 'John', chapter: 3n, verseNumber: 16n });
     expect(create.observations).toContain('God loved the world.');
     expect(create.observations).toContain('God gives His Son');
     expect(create.observations).toContain('For God so loved the world');
