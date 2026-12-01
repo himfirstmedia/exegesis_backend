@@ -10,7 +10,8 @@ const explicitBsbHeading = new RegExp(`^${referenceCore}${bsbSuffix}$`, 'i');
 const headingReference = new RegExp(`^${referenceCore}(?=${space}|$)`, 'i');
 const crossReferenceSection = new RegExp(String.raw`^cross\s+references?(?:\s+\d+)?(${bsbSuffix})?$`, 'i');
 const bullet = /^[*•●-]\s*/;
-const numberedWord = /^\d+[.)][ \t]+/;
+const numberedItem = String.raw`\d+[.)][ \t]+`;
+const numberedWord = new RegExp(`^${numberedItem}`);
 const numberedSection = String.raw`(?:section\s+\d+\s*[.:\-–—]?\s*)?`;
 const wordStudySection = new RegExp(String.raw`^\.?\s*${numberedSection}(?:detailed\s+)?strong(?:['’]s)?\s+concordance\s+word(?:\s+stud(?:y|ies))?$`, 'i');
 const practicalSection = new RegExp(String.raw`^${numberedSection}(?:\d+\s*[.):\-–—]?\s*)?(?:five\s+)?practical applications?(?: for today)?$`, 'i');
@@ -268,7 +269,8 @@ function parseEntry(reference, lines, isVerse) {
   }
   const inheritedEdition = Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
   // An unlabeled cross reference inherits the explicitly declared study edition.
-  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*)?(${referenceCore}(?:${bsbSuffix})?)$`, 'gmi');
+  // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
+  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?(${referenceCore}(?:${bsbSuffix})?)$`, 'gmi');
   const crossReferences = labeledItems(fields.crossReferences, crossHeading,
     ([, heading], body, sortOrder) => {
       const stripEdition = text => text.replace(/^(?:BSB|Berean Standard Bible):[ \t]*/i, '').trim();
@@ -296,11 +298,16 @@ function parseEntry(reference, lines, isVerse) {
         const [quote, note, ...extra] = body.split(/\n+/);
         const passage = parseCrossReference(heading, stripEdition(quote), isVerse);
         if (!isVerse(passage)) throw new Error(`Cross reference does not exist in BSB: ${heading}.`);
-        const sourceQuote = normalizeWhitespace(isVerse.quotation?.(passage));
-        const wrappedQuoteOnly = sourceQuote && normalizeWhitespace(stripEdition(body)) === sourceQuote;
+        const normalizeQuote = text => normalizeWhitespace(text)?.toLowerCase()
+          .replace(/\s*[–—]\s*/g, '—').replace(/—$/, '');
+        const sourceQuote = normalizeQuote(isVerse.quotation?.(passage));
+        const wrappedQuoteOnly = sourceQuote && normalizeQuote(stripEdition(body)) === sourceQuote;
+        // A matching BSB quotation marks a clear boundary even if it ends
+        // without punctuation. Exports vary in capitalization and dash spacing.
+        const completeQuote = sourceQuote && normalizeQuote(stripEdition(quote)) === sourceQuote;
         const insight = note?.replace(/^:(?:[mn.](?=\s))?\s*/i, '').trim();
         if (!insight || wrappedQuoteOnly || extra.length || !/^\p{L}/u.test(insight) ||
-            (!note.startsWith(':') && !/[.!?,;:][”’"')\]]*$/.test(quote))) {
+            (!completeQuote && !note.startsWith(':') && !/[.!?,;:][”’"')\]]*$/.test(quote))) {
           throw new Error(`Missing cross-reference insight: ${heading}.`);
         }
         return { ...passage, referenceText: stripEdition(quote), commentary: insight, sortOrder };

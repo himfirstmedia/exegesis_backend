@@ -267,13 +267,15 @@ describe("getAllVersesExplanation localization", () => {
       getAllVersesExplanation(query),
       getAllVersesExplanation({ ...query, page: "1", search: "  " }),
     ]);
-    await getAllVersesExplanation(query);
+    const cached = await getAllVersesExplanation(query);
+    expect(cached.data.listRevision).toEqual(expect.any(String));
     expect(prisma.verseExplanation.findMany).toHaveBeenCalledTimes(2);
     await getAllVersesExplanation({ ...query, lang: "fr" });
     await getAllVersesExplanation({ ...query, listPreview: false });
     expect(prisma.verseExplanation.findMany).toHaveBeenCalledTimes(6);
     await invalidateVerseExplanationLists();
-    await getAllVersesExplanation(query);
+    const refreshed = await getAllVersesExplanation(query);
+    expect(refreshed.data.listRevision).not.toBe(cached.data.listRevision);
     expect(prisma.verseExplanation.findMany).toHaveBeenCalledTimes(8);
   });
 

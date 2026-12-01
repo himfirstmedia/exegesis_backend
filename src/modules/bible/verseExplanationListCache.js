@@ -18,6 +18,15 @@ export async function invalidateVerseExplanationLists() {
 export async function cachedVerseExplanationList(options, load) {
   const redis = cache.isReady?.();
   const revision = redis ? (await cache.get(namespace, revisionKey)) ?? 'initial' : offlineRevision;
+  const result = await readCachedPage(options, load, revision, redis);
+  // Stamp even cached responses so clients can detect an import or edit
+  // between offset-page requests.
+  return result.status === 200 && options.listPreview
+    ? { ...result, data: { ...result.data, listRevision: revision } }
+    : result;
+}
+
+async function readCachedPage(options, load, revision, redis) {
   const localRevision = offlineRevision;
   const digest = createHash('sha256').update(JSON.stringify(options)).digest('hex');
   const key = `v1:${revision}:${digest}`;

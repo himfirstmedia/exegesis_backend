@@ -91,6 +91,47 @@ test('rejects a wrapped Scripture quotation with no cross-reference commentary',
   expect(() => parseExplanationDocument(text, { isVerse })).toThrow('Missing cross-reference insight: Psalm 115:3 (BSB).');
 });
 
+test('parses numbered cross references without removing the number from a book name', () => {
+  const text = document().replace('Ecclesiastes 6:10 (BSB)', 'Esther 1:16 (BSB)')
+    .replace(/Psalm 115:3 \(BSB\)[\s\S]+?(?=\nFinal Thoughts)/, [
+      '1. Acts 19:26 (BSB)',
+      'He says that man-made gods are no gods at all.',
+      'Demetrius presents a private concern as a public threat.',
+      '2) 2 Samuel 15:6 (BSB)',
+      'In this way he stole the hearts of the men of Israel.',
+      'Absalom gains influence by appealing to grievances.',
+      '1 Kings 21:10 (BSB)',
+      'Then take him out and stone him to death.',
+      'Jezebel uses false testimony to take the vineyard.',
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences).toEqual([
+    { bookName: 'Acts', chapter: 19, verseNumber: 26, verseEnd: null, sortOrder: 0,
+      referenceText: 'He says that man-made gods are no gods at all.',
+      commentary: 'Demetrius presents a private concern as a public threat.' },
+    expect.objectContaining({ bookName: '2 Samuel', chapter: 15, verseNumber: 6, sortOrder: 1 }),
+    expect.objectContaining({ bookName: '1 Kings', chapter: 21, verseNumber: 10, sortOrder: 2 }),
+  ]);
+});
+
+test.each([
+  ['Psalm 52:5', 'Psalms', 52, 5, text => text, 'The psalm describes judgment.'],
+  ['2 Chronicles 14:13', '2 Chronicles', 14, 13, text => text.replace('Lord', 'LORD'), 'Asa pursued the Cushites.'],
+  ['Isaiah 56:6', 'Isaiah', 56, 6, text => text.replaceAll('Lord', 'LORD').replace('— ', '—').replace(/—$/, ''), 'Isaiah describes foreigners joining the LORD.'],
+])('separates unlabeled Esther commentary after the BSB quotation for %s',
+  (heading, bookName, chapter, verseNumber, formatQuotation, commentary) => {
+    const verse = { bookName, chapter, verseNumber };
+    const quotation = formatQuotation(isVerse.quotation(verse));
+    const crossReference = `* ${heading} (BSB)`;
+    const text = document().replace('Ecclesiastes 6:10 (BSB)', 'Esther 9:9 (BSB)')
+      .replace('Psalm 115:3 (BSB)\nOur God is in heaven; He does as He pleases.\nInsight: God is sovereign.',
+        `${crossReference}\n${quotation}\n${commentary}`);
+    const [entry] = parseExplanationDocument(text, { isVerse });
+    expect(entry.crossReferences[0]).toMatchObject({ ...verse, referenceText: quotation, commentary });
+    expect(() => parseExplanationDocument(text.replace(`${quotation}\n${commentary}`, quotation.replace('; ', ';\n')), { isVerse }))
+      .toThrow(`Missing cross-reference insight: ${heading} (BSB).`);
+  });
+
 test.each(['BSB', '(BSB)', '— Berean Standard Bible'])('accepts mixed document headings with the %s edition label', edition => {
   const judges = document().replace('Ecclesiastes 6:10 (BSB)', `Judges 1:1 ${edition}`)
     .replace('Section2. Explanation', 'Section Section 2. Explanation')
