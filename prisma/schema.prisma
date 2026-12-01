@@ -59,6 +59,7 @@ model SystemUser {
   favorites                    Favorite[]
   highlights                   Highlight[]
   exegesisSessions             ExegesisSession[]
+  labSetupCompletion           LabSetupCompletion?
   journalEntries               JournalEntry[]
   pushTokens                   PushToken[]
   pushSetting                  PushSetting?
@@ -74,6 +75,15 @@ model SystemUser {
   supportMessages              SupportMessage[]
 
   @@map("system_users")
+}
+
+model LabSetupCompletion {
+  userId         String     @id @map("user_id")
+  firstSessionId String     @map("first_session_id")
+  completedOn    DateTime   @default(now()) @map("completed_on")
+  user           SystemUser @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("lab_setup_completions")
 }
 
 model SubscriptionEvent {

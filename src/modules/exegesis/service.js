@@ -111,6 +111,7 @@ const optionalBigInt = value =>
 
 export const startSession = async (userId, body) => {
   const { bookName, chapter, verseStart, verseEnd, createNew = false, labStudyId, labStudyPosition } = body;
+  const completeLabSetup = body.completeLabSetup === true;
   if (body.expectedUserId !== undefined && body.expectedUserId !== userId) {
     return { status: 409, message: 'The signed-in account changed' };
   }
@@ -150,6 +151,22 @@ export const startSession = async (userId, body) => {
     : `${normalizedBookName} ${chapter}`;
 
   async function start(db) {
+    if (completeLabSetup) {
+      const completion = await db.labSetupCompletion.findUnique({ where: { userId }, select: { firstSessionId: true } });
+      if (completion) {
+        // A retry after a lost response should reopen the same first study.
+        const existing = await db.exegesisSession.findFirst({
+          where: {
+            id: completion.firstSessionId, userId, completed: false,
+            bookName: normalizedBookName, chapter: normalizedChapter,
+            verseStart: normalizedVerseStart, verseEnd: normalizedVerseEnd,
+            ...(studyContext ?? { labStudyId: null }),
+          },
+        });
+        if (existing) return { status: 200, message: 'Continuing existing session', session: existing };
+        return { status: 409, message: 'Lab setup is already complete for this account' };
+      }
+    }
     if (studyContext) {
       const study = await db.labStudy.findUnique({ where: { id: labStudyId } });
       const selected = study?.active && Array.isArray(study.sessions) ? study.sessions[labStudyPosition] : null;
@@ -174,7 +191,10 @@ export const startSession = async (userId, body) => {
         },
         orderBy: [{ updatedOn: 'desc' }, { id: 'desc' }],
       });
-      if (existing) return { status: 200, message: 'Continuing existing session', session: existing };
+      if (existing) {
+        if (completeLabSetup) await rememberLabSetup(db, userId, existing);
+        return { status: 200, message: 'Continuing existing session', session: existing };
+      }
     }
 
     const session = await db.exegesisSession.create({
@@ -191,33 +211,46 @@ export const startSession = async (userId, body) => {
         lookPromptsJson: JSON.stringify(LOOK_PROMPTS),
       },
     });
+    if (completeLabSetup) await rememberLabSetup(db, userId, session);
     return { status: 200, message: 'Exegesis session started', session };
   }
 
   try {
     // Coordinate with published edits that check for progress before reusing a position.
-    const { session, ...result } = studyContext
+    const { session, ...result } = studyContext || completeLabSetup
       ? await prisma.$transaction(start, { isolationLevel: 'Serializable' })
       : await start(prisma);
     return session ? { ...result, data: await translateSessionPrompts(serializeBigInt(session), body?.lang) } : result;
   } catch (error) {
-    if (studyContext && error?.code === 'P2034') return { status: 409, message: 'The Lab study changed. Reopen it and try again.' };
+    if ((studyContext || completeLabSetup) && error?.code === 'P2034') {
+      return { status: 409, message: 'The Lab study changed. Reopen it and try again.' };
+    }
     throw error;
   }
 };
 
+const rememberLabSetup = (db, userId, session) => db.labSetupCompletion.upsert({
+  where: { userId },
+  create: { userId, firstSessionId: session.id, completedOn: session.createdOn },
+  update: {},
+  select: { firstSessionId: true },
+});
+
 export const getLabSetupStatus = async (userId, expectedUserId) => {
-  if (expectedUserId !== userId) {
+  if (expectedUserId !== undefined && expectedUserId !== userId) {
     return { status: 409, message: 'The signed-in account changed' };
   }
-  // Successful setup starts the first study. The session already exists for
-  // older clients too, so this does not need a second completion record.
-  const firstSession = await prisma.exegesisSession.findFirst({
-    where: { userId },
-    orderBy: [{ createdOn: 'asc' }, { id: 'asc' }],
-    select: { id: true },
-  });
-  return { status: 200, message: 'Lab setup status', data: { userId, firstSessionId: firstSession?.id ?? null } };
+  let completion = await prisma.labSetupCompletion.findUnique({ where: { userId }, select: { firstSessionId: true } });
+  if (!completion) {
+    // Older apps can still start a first session without the setup flag.
+    const firstSession = await prisma.exegesisSession.findFirst({
+      where: { userId },
+      orderBy: [{ createdOn: 'asc' }, { id: 'asc' }],
+      select: { id: true, createdOn: true },
+    });
+    if (firstSession) completion = await rememberLabSetup(prisma, userId, firstSession);
+  }
+  return { status: 200, message: 'Lab setup status', data: { userId, firstSessionId: completion?.firstSessionId ?? null } };
 };
 
 export const getCurrentSession = async (userId, lang = 'en') => {

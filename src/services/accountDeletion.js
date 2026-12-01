@@ -77,6 +77,7 @@ export const deleteUserAccount = async ({
   // else that carries the person's words or device identifiers.
   await prisma.journalLike.deleteMany({ where: { userId: user.id } });
   await prisma.exegesisSession.deleteMany({ where: { userId: user.id } });
+  await prisma.labSetupCompletion.deleteMany({ where: { userId: user.id } });
   await prisma.journalEntry.deleteMany({ where: { userId: user.id } });
   await prisma.triviaAnswer.deleteMany({ where: { userId: user.id } });
   await prisma.popularSearchLog.deleteMany({ where: { userId: user.id } });

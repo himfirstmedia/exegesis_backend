@@ -12,9 +12,9 @@ const prisma = new PrismaClient();
  * Or: npm run seed:tester-admin-claire
  */
 async function main() {
-  const email = "bridget.admin@gmail.com";
-  const username = "bridget.admin";
-  const plainPassword = "bridget.admin";
+  const email = "becky.admin@gmail.com";
+  const username = "becky.admin";
+  const plainPassword = "becky123";
 
   const hashedPassword = await bcrypt.hash(plainPassword, 10);
 
@@ -22,7 +22,7 @@ async function main() {
     username,
     email,
     password: hashedPassword,
-    firstName: "Bridget",
+    firstName: "becky",
     lastName: "Admin",
     phoneNumber: "",
     gender: "Not specified",
@@ -61,7 +61,7 @@ async function main() {
     }
   }
 
-  console.log("Credentials: bridget.admin@gmail.com / bridget.admin");
+  console.log("Credentials: becky.admin@gmail.com / becky.admin");
   console.log("Role: ADMIN (verified, active, no forced password change)");
   console.log("No email message queued or sent.");
 }

@@ -14,6 +14,7 @@ import {
 jest.mock('../../../config/db.js', () => {
   const prisma = {
     labStudy: { findUnique: jest.fn() },
+    labSetupCompletion: { findUnique: jest.fn(), upsert: jest.fn() },
     exegesisSession: {
       findFirst: jest.fn(),
       create: jest.fn(),
@@ -82,6 +83,8 @@ const journalEntry = {
 beforeEach(() => {
   jest.clearAllMocks();
   prisma.exegesisSession.findFirst.mockResolvedValue(session);
+  prisma.labSetupCompletion.findUnique.mockResolvedValue(null);
+  prisma.labSetupCompletion.upsert.mockImplementation(async ({ create }) => create);
   prisma.exegesisSession.update.mockImplementation(({ data }) => Promise.resolve({ ...session, ...data }));
   prisma.journalEntry.findFirst.mockResolvedValue(null);
   prisma.journalEntry.update.mockResolvedValue(journalEntry);
@@ -98,10 +101,32 @@ test('Lab setup status uses the authenticated account’s first stored session',
     userId: 'user-1', firstSessionId: 'session-1',
   });
   expect(prisma.exegesisSession.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-    where: { userId: 'user-1' }, select: { id: true },
+    where: { userId: 'user-1' }, select: { id: true, createdOn: true },
+  }));
+  expect(prisma.labSetupCompletion.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    where: { userId: 'user-1' }, create: expect.objectContaining({ firstSessionId: 'session-1' }),
   }));
   prisma.exegesisSession.findFirst.mockResolvedValue(null);
   expect((await getLabSetupStatus('user-2', 'user-2')).data.firstSessionId).toBeNull();
+});
+
+test('starting onboarding stores an account receipt atomically and preserves it independently of the session', async () => {
+  const request = { bookName: 'John', chapter: 3, verseStart: 16, verseEnd: 16, createNew: true, completeLabSetup: true };
+  prisma.exegesisSession.create.mockResolvedValue(session);
+  expect((await startSession('user-1', request)).status).toBe(200);
+  expect(prisma.$transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'Serializable' });
+  expect(prisma.labSetupCompletion.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    where: { userId: 'user-1' }, create: expect.objectContaining({ userId: 'user-1', firstSessionId: 'session-1' }),
+  }));
+
+  prisma.labSetupCompletion.findUnique.mockResolvedValue({ firstSessionId: 'session-1' });
+  expect((await startSession('user-1', request)).data.id).toBe('session-1');
+  expect(prisma.exegesisSession.create).toHaveBeenCalledTimes(1);
+  prisma.exegesisSession.findFirst.mockClear().mockResolvedValue(null);
+  expect((await getLabSetupStatus('user-1')).data.firstSessionId).toBe('session-1');
+  expect(prisma.exegesisSession.findFirst).not.toHaveBeenCalled();
+  expect((await startSession('user-1', request)).status).toBe(409);
+  expect(prisma.exegesisSession.create).toHaveBeenCalledTimes(1);
 });
 
 describe('five-stage session saves', () => {
