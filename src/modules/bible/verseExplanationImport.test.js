@@ -65,6 +65,22 @@ test('extracts the editor fields, Strong’s labels and cross-reference ranges',
   ]);
 });
 
+test.each([1, 2])('resolves an unnumbered Thessalonians range to %i Thessalonians from verse headings', number => {
+  const text = [1, 2].map(verse => document().replace('Ecclesiastes 6:10', `${number} Thessalonians 1:${verse}`)
+    .replace('Psalm 115:3', `${3 - number} Thessalonians 1:1`)).join('\n\n');
+  const entries = parseExplanationDocument(text, { isVerse, range: 'Thessalonians 1:1-2' });
+  expect(entries.map(({ bookName, verseNumber }) => [bookName, verseNumber])).toEqual([
+    [`${number} Thessalonians`, 1],
+    [`${number} Thessalonians`, 2],
+  ]);
+});
+
+test('requires the book number when both Thessalonians books appear in verse headings', () => {
+  const text = [1, 2].map(number => document().replace('Ecclesiastes 6:10', `${number} Thessalonians 1:1`)).join('\n\n');
+  expect(() => parseExplanationDocument(text, { isVerse, range: 'Thessalonians 1:1' }))
+    .toThrow('Ambiguous Bible reference: Thessalonians 1:1. Specify 1 Thessalonians or 2 Thessalonians.');
+});
+
 test.each(['Section 2 – Explaination', 'Section 2 –'])(
   'imports Numbers-style headings and unlabeled cross-reference commentary with %s',
   section => {
@@ -131,6 +147,159 @@ test.each([
     expect(() => parseExplanationDocument(text.replace(`${quotation}\n${commentary}`, quotation.replace('; ', ';\n')), { isVerse }))
       .toThrow(`Missing cross-reference insight: ${heading} (BSB).`);
   });
+
+test('accepts a dash-ended cross-reference quotation that differs slightly from the bundled BSB text', () => {
+  const commentary = 'God never concealed the strength of the peoples Israel would encounter.';
+  const text = document()
+    .replace('Ecclesiastes 6:10 (BSB)', 'Numbers 13:29 (BSB)')
+    .replace(/Psalm 115:3 \(BSB\)[\s\S]+?(?=\nFinal Thoughts)/, [
+      'Deuteronomy 7:1 BSB',
+      'When the LORD your God brings you into the land you are entering to possess, and He drives out before you many nations—the Hittites, Girgashites, Amorites, Canaanites, Perizzites, Hivites, and Jebusites, seven nations larger and stronger than you—',
+      commentary,
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Deuteronomy', chapter: 7, verseNumber: 1, commentary,
+  });
+});
+
+test('accepts Micah-style word studies without a language label and cross references with a trailing dash', () => {
+  const text = document()
+    .replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+      'Strong Concordance Word Study',
+      "* Word (דָּבָר – dabar, Strong's H1697):",
+      'Means word, matter, message, speech, or declaration.',
+      "* Lord GOD (אֲדֹנָי יְהוִה – Adonai YHWH, Strong's H136 + H3068):",
+      'The covenant name of God.',
+      "* Proudly / Haughtily (רוֹמָה – romah, related to Strong's H7311):",
+      'Means proudly or haughtily.',
+    ].join('\n'))
+    .replace(/^Cross References\n[\s\S]+?(?=\nFinal Thoughts)/m, [
+      'Cross References',
+      '   * Isaiah 1:1 BSB —',
+      'The vision Isaiah son of Amoz saw concerning Judah and Jerusalem.',
+      'Explanation:',
+      'Isaiah and Micah ministered during overlapping periods.',
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([
+    expect.objectContaining({
+      surfaceText: 'Word - dabar', strongsId: 'H1697',
+      customDefinition: expect.stringContaining('Hebrew: דָּבָר'),
+    }),
+    expect.objectContaining({ surfaceText: 'Lord GOD - Adonai YHWH', strongsId: 'H136/H3068' }),
+    expect.objectContaining({ surfaceText: 'Proudly / Haughtily - romah', strongsId: 'H7311' }),
+  ]);
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Isaiah', chapter: 1, verseNumber: 1,
+    commentary: 'Isaiah and Micah ministered during overlapping periods.',
+  });
+});
+
+test('accepts Markdown emphasis markers left inside word-study and cross-reference headings', () => {
+  const text = document()
+    .replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+      'Strong Concordance Word Study',
+      "* Sit / Dwell (יָשַׁב – yashab**, Strong's H3427):**",
+      'Means to sit, remain, or dwell securely.',
+      "* LORD (יְהוָה – YHWH**, Strong's H3068):**",
+      'The covenant name of God.',
+    ].join('\n'))
+    .replace(/^Cross References\n[\s\S]+?(?=\nFinal Thoughts)/m, [
+      'Cross References',
+      '   * **Isaiah 1:1 BSB** —',
+      'The vision Isaiah son of Amoz saw concerning Judah and Jerusalem.',
+      'Explanation:',
+      'Isaiah and Micah ministered during overlapping periods.',
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([
+    expect.objectContaining({
+      surfaceText: 'Sit / Dwell - yashab', strongsId: 'H3427',
+      customDefinition: expect.stringContaining('Hebrew: יָשַׁב'),
+    }),
+    expect.objectContaining({ surfaceText: 'LORD - YHWH', strongsId: 'H3068' }),
+  ]);
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Isaiah', chapter: 1, verseNumber: 1,
+    commentary: 'Isaiah and Micah ministered during overlapping periods.',
+  });
+});
+
+test('accepts a concept word study that has no Strong’s number', () => {
+  const text = document()
+    .replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+      'Strong Concordance Word Study',
+      "* Fear / Regard the Name (יָרֵא – yare**, concept connected with reverence):**",
+      "The idea is one of reverent recognition of God's authority.",
+      "* Name (שֵׁם – shem**, Strong's H8034):**",
+      "God's name represents who He is.",
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([
+    expect.objectContaining({
+      surfaceText: 'Fear / Regard the Name - yare', strongsId: null,
+      customDefinition: expect.stringContaining('Hebrew: יָרֵא'),
+    }),
+    expect.objectContaining({ surfaceText: 'Name - shem', strongsId: 'H8034' }),
+  ]);
+  expect(entry.wordStudies[0].customDefinition).toContain('concept connected with reverence');
+});
+
+test('accepts concept-only word studies without original-language metadata', () => {
+  const text = document()
+    .replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+      'Strong Concordance Word Study',
+      '* Short / Scant Measure:',
+      'The phrase describes a diminished or fraudulent measurement.',
+      '* Accursed / Denounced:',
+      'The description communicates God’s condemnation of the fraudulent measure.',
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([
+    expect.objectContaining({
+      surfaceText: 'Short / Scant Measure', strongsId: null,
+      customDefinition: expect.stringContaining('diminished or fraudulent measurement'),
+    }),
+    expect.objectContaining({
+      surfaceText: 'Accursed / Denounced', strongsId: null,
+      customDefinition: expect.stringContaining('condemnation of the fraudulent measure'),
+    }),
+  ]);
+});
+
+test('accepts a bulleted Explanation label between a cross-reference quotation and its commentary', () => {
+  const commentary = 'Matthew applies Micah’s Bethlehem prophecy to Jesus.';
+  const text = document()
+    .replace('Ecclesiastes 6:10 (BSB)', 'Micah 5:1 (BSB)')
+    .replace(/^Cross References\n[\s\S]+?(?=\nFinal Thoughts)/m, [
+      'Cross References',
+      '   * Matthew 2:5–6 (BSB)',
+      'In Bethlehem in Judea, they replied, for this is what the prophet has written.',
+      '   * Explanation:',
+      commentary,
+    ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Matthew', chapter: 2, verseNumber: 5, verseEnd: 6, commentary,
+  });
+});
+
+test('accepts unlabeled cross-reference commentary starting with the numbered passage', () => {
+  const referenceText = 'But the Day of the Lord will come like a thief. The heavens will disappear with a roar, the elements will be destroyed by fire, and the earth and its works will be laid bare.';
+  const commentary = '2 Peter 3:10 warns that the day of the Lord will come like a thief.';
+  const text = document()
+    .replace('Ecclesiastes 6:10 (BSB)', '1 Thessalonians 5:2 (BSB)')
+    .replace('Psalm 115:3 (BSB)\nOur God is in heaven; He does as He pleases.\nInsight: God is sovereign.',
+      `3. 2 Peter 3:10 (BSB)\n${referenceText}\n${commentary}`);
+
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: '2 Peter', chapter: 3, verseNumber: 10, referenceText, commentary,
+  });
+  expect(() => parseExplanationDocument(text.replace(commentary, '2 Peter 3:11 begins a different citation.'), { isVerse }))
+    .toThrow('Missing cross-reference insight: 2 Peter 3:10 (BSB).');
+});
 
 test.each(['BSB', '(BSB)', '— Berean Standard Bible'])('accepts mixed document headings with the %s edition label', edition => {
   const judges = document().replace('Ecclesiastes 6:10 (BSB)', `Judges 1:1 ${edition}`)

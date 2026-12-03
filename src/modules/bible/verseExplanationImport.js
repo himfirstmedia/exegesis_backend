@@ -106,13 +106,19 @@ const strongIdList = String.raw`[HG]\d+[a-z]?(?:\s*(?:[/+,;&]|\band\b)\s*[HG]\d+
 const idThenName = new RegExp(String.raw`^(?:strong['’]s\s+)?(${strongIdList})\s*[-–—]\s*(.+)$`, 'i');
 const surfaceIdName = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})(?:\s+[-–—]\s+|\s*:\s*|\s*,(?!\s*[HG]\d)\s*)(.+)$`, 'i');
 const nameThenId = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(.+?)\s+(?:[-–—]\s+)?\(?strong['’]s\s+(${strongIdList})\)?$`, 'i');
-const originalLanguageHeading = new RegExp(String.raw`^(Hebrew|Greek):\s*(.+),\s*strong['’]s\s+(${strongIdList})$`, 'i');
+const strongsLabel = String.raw`(?:related\s+to\s+|see\s+|cf\.?\s+)?strong['’]s`;
+const strongsReference = String.raw`${strongsLabel}\s+(.+)$`;
+const originalLanguageHeading = new RegExp(String.raw`^(Hebrew|Greek):\s*(.+),\s*${strongsReference}`, 'i');
+const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,\s*${strongsReference}`, 'i');
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
 const contextualNote = /^(.+?)\s+[-–—]\s+((?:though\s+)?not represented by a single (?:Hebrew|Greek) word\b.*)$/i;
 const strongId = /\b[HG]\d+[a-z]?\b/i;
+// Exports occasionally keep partial Markdown emphasis around headings, such as
+// "yashab**, Strong's H3427):**". It is formatting, not part of the content.
+const markdownEmphasis = /\*\*|__/g;
 
 function wordHeading(title) {
-  const name = title.replace(bullet, '').replace(numberedWord, '');
+  const name = title.replace(bullet, '').replace(numberedWord, '').replace(markdownEmphasis, '');
   if (bullet.test(title) || numberedWord.test(title)) {
     const note = contextualNote.exec(name);
     if (note) return [note[1], null, '', undefined, note[2]];
@@ -139,7 +145,7 @@ function wordHeading(title) {
     const [, transliteration, label, definition] = inline;
     return [surface, ids, transliteration, undefined, `${label}: ${definition}`];
   }
-  const parenthesized = /^(.+?)\s*\((.+)\)$/.exec(name);
+  const parenthesized = /^(.+?)\s*\((.+)\):?$/.exec(name);
   if (parenthesized) {
     const [, surface, metadata] = parenthesized;
     const standard = idThenName.exec(metadata);
@@ -150,9 +156,31 @@ function wordHeading(title) {
       const parts = /^(.*?)\s*(?:,\s*|\s+[-–—]\s+)([^,]+)$/.exec(originalAndName);
       if (parts?.[1].trim() && parts[2].trim()) return [surface, ids, parts[2], `${label}: ${parts[1].trim()}`];
     }
+    const originalName = originalNameHeading.exec(metadata);
+    if (originalName) {
+      const [, original, transliteration, ids] = originalName;
+      const script = /[\u0590-\u05FF]/.test(original) ? 'Hebrew'
+        : /[\u0370-\u03FF]/.test(original) ? 'Greek' : null;
+      return [surface, ids, transliteration, script ? `${script}: ${original}` : original];
+    }
+    // Some studies explain a concept from an original-language word without
+    // tying it to a Strong's number, for example
+    // "(יָרֵא – yare, concept connected with reverence)".
+    const originalConcept = /^(.+?)\s*(?:[-–—]\s*|,\s*)([^,]+?)(?:,\s*(.+))?$/.exec(metadata);
+    if (originalConcept) {
+      const [, original, transliteration, note] = originalConcept;
+      const script = /[\u0590-\u05FF]/.test(original) ? 'Hebrew'
+        : /[\u0370-\u03FF]/.test(original) ? 'Greek' : null;
+      if (script) return [surface, null, transliteration.trim(), `${script}: ${original.trim()}`,
+        note ? `${note.trim()}\n` : undefined];
+    }
   }
   const separated = nameThenId.exec(name);
   if (separated) return [separated[1], separated[3], separated[2]];
+  // Concept-only studies may have a plain heading with no original-language
+  // word or Strong's number, for example "* Short / Scant Measure:".
+  const concept = /^(.+?):$/.exec(name);
+  if (concept) return [concept[1].trim(), null, ''];
   return null;
 }
 
@@ -270,11 +298,13 @@ function parseEntry(reference, lines, isVerse) {
   const inheritedEdition = Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
   // An unlabeled cross reference inherits the explicitly declared study edition.
   // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
-  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?(${referenceCore}(?:${bsbSuffix})?)$`, 'gmi');
+  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${referenceCore}(?:${bsbSuffix})?)(?:[ \\t]*\\*{0,2})?(?:[ \\t]*[-–—])?(?:[ \\t]*\\*{0,2})?$`, 'gmi');
   const crossReferences = labeledItems(fields.crossReferences, crossHeading,
     ([, heading], body, sortOrder) => {
       const stripEdition = text => text.replace(/^(?:BSB|Berean Standard Bible):[ \t]*/i, '').trim();
-      const boundary = /^(?:Insight|Explanation):[ \t]*/mi.exec(body);
+      // The commentary label may itself be a bullet ("* Explanation:") or
+      // carry leftover Markdown emphasis ("**Explanation:**").
+      const boundary = /^(?:[*•●-][ \t]*|\d+[.)][ \t]*)?\*{0,2}(?:Insight|Explanation)\s*:\*{0,2}[ \t]*/mi.exec(body);
       const declaresEdition = inheritedEdition || isExplicitBsbHeading(heading);
       let referenceText = '';
       let commentary = body;
@@ -306,8 +336,18 @@ function parseEntry(reference, lines, isVerse) {
         // without punctuation. Exports vary in capitalization and dash spacing.
         const completeQuote = sourceQuote && normalizeQuote(stripEdition(quote)) === sourceQuote;
         const insight = note?.replace(/^:(?:[mn.](?=\s))?\s*/i, '').trim();
-        if (!insight || wrappedQuoteOnly || extra.length || !/^\p{L}/u.test(insight) ||
-            (!completeQuote && !note.startsWith(':') && !/[.!?,;:][”’"')\]]*$/.test(quote))) {
+        // An unlabeled insight may start by naming the passage it explains.
+        const citation = insight && headingReference.exec(insight);
+        const startsWithPassage = citation && canonicalBook(citation[1]) === passage.bookName &&
+          Number(citation[2]) === passage.chapter && Number(citation[3]) === passage.verseNumber &&
+          (!citation[4] || Number(citation[4]) === passage.verseEnd);
+        // A quotation that ends with an em/en dash is a clear boundary even
+        // when the document's wording differs slightly from the bundled BSB
+        // (for example "the land you are entering" vs "the land that you are
+        // entering"). The following line is then the unlabeled commentary.
+        const quoteEndsClearly = /[.!?,;:—–][”’"')\]]*$/.test(quote);
+        if (!insight || wrappedQuoteOnly || extra.length || (!startsWithPassage && !/^\p{L}/u.test(insight)) ||
+            (!completeQuote && !note.startsWith(':') && !quoteEndsClearly)) {
           throw new Error(`Missing cross-reference insight: ${heading}.`);
         }
         return { ...passage, referenceText: stripEdition(quote), commentary: insight, sortOrder };
@@ -335,12 +375,39 @@ function normalizeWhitespace(value) {
   return value;
 }
 
+function parseDocumentRange(range, source, headings) {
+  const match = referencePattern.exec(range.trim());
+  if (!match || canonicalBook(match[1])) return parseExplanationReference(range);
+
+  const bookName = match[1].trim().toLowerCase();
+  const candidates = CANONICAL_BOOK_ORDER.filter(book => book.toLowerCase().replace(/^\d+ /, '') === bookName);
+  if (!candidates.length) return parseExplanationReference(range);
+
+  // Infer a missing book number only from the document's verse headings.
+  const books = new Set();
+  for (const [index, heading] of headings.entries()) {
+    const block = source.slice(heading.index + heading[0].length, headings[index + 1]?.index);
+    const [firstLine] = clean(block).split('\n', 1);
+    const reference = explicitBsbHeading.exec(firstLine.replace(bullet, ''));
+    const book = reference && canonicalBook(reference[1]);
+    if (candidates.includes(book)) books.add(book);
+  }
+  if (books.size === 1) {
+    const [book] = books;
+    return parseExplanationReference(`${book}${match[0].slice(match[1].length)}`);
+  }
+  if (books.size > 1) {
+    throw new Error(`Ambiguous Bible reference: ${range}. Specify ${[...books].join(' or ')}.`);
+  }
+  return parseExplanationReference(range);
+}
+
 export function parseExplanationDocument(text, { isVerse, range, onWarning, skipMissing = false } = {}) {
   if (typeof isVerse !== 'function') throw new Error('BSB verse validation is required.');
-  const selected = range ? parseExplanationReference(range) : null;
-  if (selected && !isVerse(selected)) throw new Error(`${referenceLabel(selected)} does not exist in BSB.`);
   const source = text.replace(/[\u200B\uFEFF]/g, '');
   const headings = [...source.matchAll(/^[ \t]*section[ \t]*1[ \t]*[.:\-–—]?[ \t]*mention the verse[ \t]*\r?$/gmi)];
+  const selected = range ? parseDocumentRange(range, source, headings) : null;
+  if (selected && !isVerse(selected)) throw new Error(`${referenceLabel(selected)} does not exist in BSB.`);
   if (!headings.length) throw new Error('No “Section 1. Mention the Verse” headings found.');
   const entries = [];
   let firstError;
