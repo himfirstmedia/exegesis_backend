@@ -83,10 +83,10 @@ describe("LibreTranslate compatibility adapter", () => {
     });
   });
 
-  test("translates a trivia-sized set in one provider request", async () => {
+  test("translates a multi-field set in one provider request", async () => {
     const fields = Array.from(
       { length: 90 },
-      (_, index) => `Unique trivia field ${index}`,
+      (_, index) => `Unique text field ${index}`,
     );
 
     await expect(translateMany(fields, "ar")).resolves.toEqual(

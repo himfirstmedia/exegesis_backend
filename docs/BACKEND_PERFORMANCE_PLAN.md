@@ -204,7 +204,6 @@ Plan:
 Prioritize:
 
 - Strong's unique words and book lookups
-- Trivia statistics
 - Reading-plan statistics
 - Subscriber lists
 - Journal exports

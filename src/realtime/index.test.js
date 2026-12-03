@@ -3,11 +3,12 @@ import jwt from "jsonwebtoken";
 import { io as connectClient } from "socket.io-client";
 import { prisma } from "../config/db.js";
 import { emitToUser, getIO, initRealtime } from "./index.js";
-import { getTicket, getAdminTicket } from '../modules/support/service.js';
+import { getTicket, getAdminTicket, getUnreadSummary } from '../modules/support/service.js';
 
 jest.mock('../modules/support/service.js', () => ({
   getTicket: jest.fn(),
   getAdminTicket: jest.fn(),
+  getUnreadSummary: jest.fn(),
 }));
 
 jest.mock("../config/db.js", () => ({
@@ -118,6 +119,26 @@ describe("realtime socket authentication", () => {
     });
     reader.disconnect();
     admin.disconnect();
+  });
+
+  it("acknowledges unread counts for the authenticated account and database role", async () => {
+    prisma.systemUser.findUnique.mockResolvedValue({
+      status: true,
+      accountStatus: "active",
+      userRole: 2,
+    });
+    const summary = { status: 200, data: { userUnreadCount: 3, adminUnreadCount: 0 } };
+    getUnreadSummary.mockResolvedValue(summary);
+    const client = await connect(tokenFor({ id: "reader-unread", userRole: 1 }));
+    try {
+      await expect(client.timeout(1000).emitWithAck("support:get-unread")).resolves.toEqual(summary);
+      expect(getUnreadSummary).toHaveBeenCalledWith(expect.objectContaining({
+        id: "reader-unread",
+        userRole: 2,
+      }));
+    } finally {
+      client.disconnect();
+    }
   });
 
   it('syncs a reader snapshot and attachments using the authenticated identity', async () => {

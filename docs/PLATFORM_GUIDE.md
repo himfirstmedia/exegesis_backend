@@ -80,7 +80,6 @@ R2 objects when clients use that URL form.
 | `/study-tools` | Chapter study content and administrative editing |
 | `/book-prologues` | Book context/overview content |
 | `/verse-resources` | Passage resources, comparisons and section counts |
-| `/trivia` | Questions, answers, performance, offline packs and admin analytics |
 | `/popular-searches` | Popular-search recording/query/maintenance features |
 | `/ai` | Template/context-based explanations and prompt generation |
 | `/translation` | Text/batch translation, detection, language and service status |
@@ -159,7 +158,6 @@ currently an enforced origin restriction.
 | Guided Lab | `ExegesisSession` and optional linked journal entry |
 | Search | `SearchIndex`, `BibleTopic`, `PopularSearchLog` |
 | Study resources | `VerseResource`, `ChapterStudyTool`, `StudyToolWord`, `BookPrologue` |
-| Trivia | `TriviaQuestion`, `TriviaAnswer` |
 | Notifications | `PushToken`, `PushSetting` |
 | Support | `SupportTicket`, `SupportMessage` |
 | Operations | `Message` outbound email records and `SiteSetting` |
@@ -214,7 +212,7 @@ modules provide explanations, book context, Strong's mappings and structured
 resources. Missing study records must be represented as unavailable/empty data,
 not fabricated original-language mappings.
 
-# Journal, guided Lab, plans and trivia
+# Journal, guided Lab and plans
 
 ## Journal lifecycle
 
@@ -252,13 +250,6 @@ assignments, user progress, day completion, quiz submission and answer statistic
 Admin operations cover plan CRUD, assignments and quizzes. Plan content and user
 progress are separate records; creating a plan without daily assignments does
 not populate future readings automatically.
-
-## Trivia
-
-Trivia routes supply random/current questions, submissions, answered IDs,
-statistics/performance and mobile offline packs. Admin CRUD and aggregate,
-per-user and per-question analytics are separate operations. Cached packs allow
-client-side offline participation; server submission still validates the result.
 
 # Cloudflare R2 storage
 
@@ -676,7 +667,6 @@ Metadata: title, description, `totalDays`, `questionsEnabled`, category and
 difficulty. Each assignment has `planId`, day number, optional title, chapter
 objects (`book`, `chapter`) and reflection questions. Each plan quiz stores a
 question, four-option editor data, zero-based correct-answer index and explanation.
-Global trivia questions are a different feature/table.
 
 Plan creation currently sets `isActive=true` in the backend. Builders save the
 plan and its days/questions with separate requests, not a single atomic
@@ -704,20 +694,6 @@ working parity.
 Admin plan statistics include enrollment/completion counts, quiz accuracy,
 difficult questions, enrollment/completion trends, plan structure and participant
 progress/streak information.
-
-## Add, edit, retire and delete trivia questions
-
-Question fields: text, `optionsJson` array, zero-based `correctAnswer`,
-explanation, category, difficulty (`easy`, `medium`, `hard`), optional Scripture
-reference and active state for updates. Clients require at least two filled
-answers; the mobile editor has four answer inputs. Keep correct-answer indexing
-consistent with the serialized non-empty options.
-
-Create -> reload list/detail -> edit by `id` -> reload -> deactivate via update
-or permanently delete via `/trivia/delete`. The backend create handler uses its
-default active state rather than applying a submitted `isActive` field; an
-inactive draft cannot be assumed merely because a creation form carries that
-field. Question and user performance tabs query separate analytics endpoints.
 
 ## Daily content editorial workflow
 
@@ -768,8 +744,6 @@ an audit.
 | Subscriber actions | `/admin/subscriptions/update-user`, `/suspend`, `/refund`, `/history` under that prefix |
 | Plan metadata | `/reading-plans/create`, `/update`, `/delete`, `/plan-detail`, `/admin-stats` under that prefix |
 | Assignments/quizzes | `/reading-plans/add-assignment`, `/update-assignment`, `/add-quiz-questions`, `/update-quiz-question`, `/delete-quiz-question` under that prefix |
-| Trivia management | `/trivia/create`, `/update`, `/delete`, `/get`, `/get-all` under that prefix |
-| Trivia analytics | `/trivia/admin/overview`, `/user-performance`, `/user-performance-detail`, `/question-performance` under that admin prefix |
 | Explanations | `/bible/add-verse-explanation`, `/get-all-verses-explanation`, `/delete-verse-explanation` under `/bible` |
 | Chapter tools | `/study-tools/admin/chapter-study-tools/get-all`, `/create`, `/update`, `/upsert`, `/delete`; GET `/study-tools/admin/chapter-study-tools/:id` |
 | Book prologues | `/book-prologues/admin/get-all`, `/upsert`, `/delete` under that admin prefix |
@@ -835,25 +809,6 @@ For editing, call `/reading-plans/update-assignment` with the returned
 quiz through `/reading-plans/add-quiz-questions` with `planId`, `dayNumber` and a
 `questions` array containing question/options/correctAnswer/explanation objects.
 
-**Create a global trivia item** - `POST /trivia/create`:
-
-```json
-{
-  "question": "Which book begins with the creation account?",
-  "optionsJson": "[\"Genesis\",\"Ruth\",\"Acts\",\"Jude\"]",
-  "correctAnswer": 0,
-  "explanation": "Genesis opens with the creation account.",
-  "category": "general",
-  "difficulty": "easy",
-  "bookName": "Genesis",
-  "chapter": 1,
-  "verseNumber": 1
-}
-```
-
-Edit through `/trivia/update` with its `id`; delete through `/trivia/delete` with
-`id`. A plan quiz instead uses the plan-specific endpoint and `questionId`.
-
 **Manual entitlement change** - `POST /admin/subscriptions/update-user`:
 
 ```json
@@ -877,14 +832,14 @@ payment. Omitting expiry preserves the existing value; explicit null clears it.
 | Create plan/day/quiz | Native multi-step builder | Dedicated multi-step page |
 | Edit existing day | Current hook calls add-assignment; duplication gap | Dedicated page calls update-assignment |
 | Existing quiz edit | Not submitted as update by audited native edit hook | Dedicated page calls update-quiz-question |
-| Plan/trivia analytics | Dedicated native detail/performance screens | Admin detail and tabular/performance pages |
+| Plan analytics | Dedicated native detail/performance screens | Admin detail and tabular/performance pages |
 | Journal publication | Native moderation list | List/detail publication plus deletion |
 | Prompt/template editors | Dedicated native editor not established | Editors in Journal feature; APIs separate from moderation |
 | Subscriber event history | Not exposed by audited subscriptions hook | Event history dialog |
 | General activity/site settings | Native Activity/dashboard controls | User sessions exist; equivalent standalone controls not established |
 | Support | Live user conversations | Live user conversations and dedicated admin inbox |
 
-These are source-level findings. Mutating user, plan, trivia, tier, refund and
+These are source-level findings. Mutating user, plan, tier, refund and
 deletion operations were not executed on database records during this review.
 The read-only database/Stripe inspection is documented in the snapshot rather
 than being presented as end-to-end validation of every admin screen.

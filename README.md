@@ -11,7 +11,7 @@ Shared Express/Prisma/PostgreSQL API for the Exegesis mobile and web application
 - [Cross-platform documentation and PDF export instructions](../PROJECT_DOCUMENTATION.md).
 
 The platform manual covers Google/JWT authentication, Scripture catalogues,
-user data, study resources, plans, Lab, journal/export, trivia, support/realtime,
+user data, study resources, plans, Lab, journal/export, support/realtime,
 Cloudflare R2, Firebase push, Stripe, email, translation and narration.
 
 Support pushes require Firebase Admin credentials on the backend handling the

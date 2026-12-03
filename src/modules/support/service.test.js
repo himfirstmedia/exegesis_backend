@@ -1,7 +1,7 @@
 import { prisma } from '../../config/db.js';
 import { uploadObject } from '../../services/objectStorage.js';
 import { sendToUsers } from '../push/service.js';
-import { emitToAdmins, emitToUser } from '../../realtime/index.js';
+import { emitToAdmins, emitToUser, publishSupportEvent } from '../../realtime/index.js';
 import {
   adminReply,
   createTicket,
@@ -289,34 +289,58 @@ describe('replyToTicket', () => {
     });
   });
 
-  it('pushes a support-message notification to admins on a user reply', async () => {
+  it('publishes a signed reply to both sides without waiting for push delivery', async () => {
     prisma.systemUser.findMany.mockResolvedValue([{ id: ADMIN_ID, email: 'admin@test.local' }]);
     prisma.supportMessage.create.mockResolvedValue({
       id: 22,
       senderId: USER_ID,
       body: 'Any update?',
+      attachment: '/media/support/shot.png',
     });
     prisma.supportTicket.update.mockResolvedValue({});
     prisma.supportTicket.findUnique
       .mockResolvedValueOnce(makeTicket({ status: 'open' }))
       .mockResolvedValueOnce(makeTicket({ status: 'open' }));
 
-    await replyToTicket({ ticketId: 7, message: 'Any update?' }, USER_ID);
+    let pushStarted;
+    const pushing = new Promise(resolve => { pushStarted = resolve; });
+    let finishPush;
+    sendToUsers.mockImplementationOnce(() => {
+      pushStarted();
+      return new Promise(resolve => { finishPush = resolve; });
+    });
+    try {
+      await expect(replyToTicket({ ticketId: 7, message: 'Any update?', clientMessageId: 'phone-reply-22' }, USER_ID))
+        .resolves.toMatchObject({ status: 200 });
+      await pushing;
+      for (const audience of ['user', 'admin']) {
+        expect(publishSupportEvent).toHaveBeenCalledWith(expect.objectContaining({
+          event: 'support:message',
+          audience,
+          message: expect.objectContaining({
+            clientMessageId: 'phone-reply-22',
+            attachment: expect.stringMatching(/^\/media\/support\/shot\.png\?exp=.*&sig=/),
+          }),
+        }));
+      }
 
-    expect(sendToUsers).toHaveBeenCalledWith(
-      [ADMIN_ID],
-      expect.objectContaining({
-        body: 'Any update?',
-        data: expect.objectContaining({
-          kind: 'support-message',
-          audience: 'admin',
-          screen: 'AdminSupport',
-          ticketId: '7',
-          messageId: '22',
-          link: '/admin/support?ticketId=7',
+      expect(sendToUsers).toHaveBeenCalledWith(
+        [ADMIN_ID],
+        expect.objectContaining({
+          body: 'Any update?',
+          data: expect.objectContaining({
+            kind: 'support-message',
+            audience: 'admin',
+            screen: 'AdminSupport',
+            ticketId: '7',
+            messageId: '22',
+            link: '/admin/support?ticketId=7',
+          }),
         }),
-      }),
-    );
+      );
+    } finally {
+      finishPush?.({ sent: 1 });
+    }
   });
 });
 

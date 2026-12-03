@@ -12,7 +12,6 @@ export const PREVIEW_FIELDS = {
   explanation: { explanation: 280, learnMore: 200 },
   tool: { label: 100, description: 240 },
   plan: { title: 100, description: 160 },
-  trivia: { question: 160, explanation: 160 },
 };
 
 export const excerpt = (value, limit) => {

@@ -79,7 +79,6 @@ export const deleteUserAccount = async ({
   await prisma.exegesisSession.deleteMany({ where: { userId: user.id } });
   await prisma.labSetupCompletion.deleteMany({ where: { userId: user.id } });
   await prisma.journalEntry.deleteMany({ where: { userId: user.id } });
-  await prisma.triviaAnswer.deleteMany({ where: { userId: user.id } });
   await prisma.popularSearchLog.deleteMany({ where: { userId: user.id } });
   await prisma.pushToken.deleteMany({ where: { userId: user.id } });
   await prisma.pushSetting.deleteMany({ where: { userId: user.id } });

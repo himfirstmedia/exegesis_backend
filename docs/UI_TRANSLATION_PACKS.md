@@ -10,9 +10,8 @@ existing chapter-heading coordinator is unchanged. Language changes and reconnec
 failed downloads. Existing services deduplicate Bible downloads; the new root
 coordinator does not override a reader's manually selected edition.
 
-The UI pack contains authored static text, not Bible passages, trivia questions
-returned by the API, support messages, journal entries or other user data.
-Trivia's interface uses its existing locale hook; Support's labels, categories,
+The UI pack contains authored static text, not Bible passages, support messages, journal entries or other user data.
+Support's labels, categories,
 FAQ questions/answers and steps use the existing support translator. Global UI
 copy and all 14 screen locale hooks consume downloaded packs through the new
 static-copy hook. Dynamic content continues through its current API pipeline.

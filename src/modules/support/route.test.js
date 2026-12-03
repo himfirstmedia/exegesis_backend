@@ -139,14 +139,14 @@ describe('/support routes', () => {
     expect(prisma.supportTicket.findMany).not.toHaveBeenCalled();
   });
 
-  it('uploads an attachment and returns a usable url', async () => {
+  it.each(['attachment', 'base64'])('uploads an attachment from the %s field', async field => {
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==',
       'base64',
     ).toString('base64');
     const token = generateToken({ id: USER_ID, username: 'reader', email: 'r@x.com', userRole: 3 });
 
-    const res = await post('/upload', { attachment: png, fileName: 'shot.png' }, token);
+    const res = await post('/upload', { [field]: png, fileName: 'shot.png' }, token);
     const body = await res.json();
 
     expect(res.status).toBe(201);

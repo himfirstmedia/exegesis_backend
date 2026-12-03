@@ -153,6 +153,16 @@ export const initRealtime = (httpServer) => {
     };
     publishPresence();
     socket.emit(REALTIME_EVENTS.supportPresence, { adminOnline: hasConnectedAdmins() });
+    socket.on("support:get-unread", async (acknowledge) => {
+      if (typeof acknowledge !== "function") return;
+      try {
+        const { getUnreadSummary } = await import("../modules/support/service.js");
+        acknowledge(await getUnreadSummary(user));
+      } catch (error) {
+        console.warn("[realtime] Support unread sync failed:", error.message);
+        acknowledge({ status: 503, message: "Unread summary unavailable" });
+      }
+    });
     // Reuse the same ownership checks and receipt writes as REST. A reconnect
     // fetches a durable snapshot, rather than assuming socket events replay.
     socket.on("support:sync", async (payload, acknowledge) => {

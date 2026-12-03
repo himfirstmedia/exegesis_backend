@@ -264,15 +264,10 @@ const serializeTicketDetail = (ticket) => {
 };
 
 const buildRealtimeSummary = (ticket) => {
-  const serialized = serializeBigInt(ticket);
-  const messages = Array.isArray(serialized.messages)
-    ? serialized.messages
-    : [];
-  const lastMessage =
-    messages.length > 0
-      ? messages[messages.length - 1]
-      : (serialized.lastMessage ? serialized.lastMessage : null);
-  const messageCount = messages.length || serialized._count?.messages || 0;
+  const { messages, lastMessage: latest, ...fields } = ticket;
+  const serialized = serializeBigInt(fields);
+  const lastMessage = serializeBigInt(messages?.at(-1) ?? latest ?? null);
+  const messageCount = messages?.length || serialized._count?.messages || 0;
   return {
     id: serialized.id,
     ticketCode: serialized.ticketCode,
@@ -308,7 +303,7 @@ const buildRealtimeSummary = (ticket) => {
           senderId: lastMessage.senderId,
           senderRole: lastMessage.senderRole,
           body: lastMessage.body,
-          attachment: lastMessage.attachment,
+          attachment: signAttachment(lastMessage.attachment),
           attachmentName: lastMessage.attachmentName,
           deliveredAt: lastMessage.deliveredAt,
           readAt: lastMessage.readAt,
@@ -319,9 +314,13 @@ const buildRealtimeSummary = (ticket) => {
   };
 };
 
-const emitSupportMessageToUserAndAdmins = (ticket, message) => {
+const emitSupportMessageToUserAndAdmins = (ticket, message, clientMessageId) => {
   const summary = buildRealtimeSummary(ticket);
   const msg = serializeBigInt(message);
+  signMessageAttachments([msg]);
+  if (msg && typeof clientMessageId === "string" && /^[\w-]{1,64}$/.test(clientMessageId)) {
+    msg.clientMessageId = clientMessageId;
+  }
   publishSupportEvent({
     audience: "admin",
     event: REALTIME_EVENTS.supportMessage,
@@ -489,7 +488,7 @@ const markMessagesReceived = async (ticket, recipientRole, markRead) => {
 
 export const uploadAttachment = async (data) => {
   const decoded = decodeAttachmentUpload(
-    data?.attachment ?? data?.file ?? data?.data,
+    data?.attachment ?? data?.file ?? data?.data ?? data?.base64,
     data?.fileName ?? data?.name,
   );
   if (decoded.error) return decoded.error;
@@ -593,16 +592,13 @@ export const createTicket = async (data, userId) => {
     }),
   );
 
-  // The notifier swallows delivery failures, so readers still get a successful
-  // response while tests and callers can rely on notification work completing.
-  await notifyAdminsOfNewTicket(ticket, data.lang);
-
   // Realtime: new ticket from user -> push to admins (and also user room for completeness).
   try {
     emitSupportMessageToUserAndAdmins(ticket, ticket.messages?.[ticket.messages.length - 1]);
   } catch (error) {
     console.warn("[support] Realtime emit failed for new ticket:", error.message);
   }
+  await notifyAdminsOfNewTicket(ticket, data.lang);
 
   return {
     status: 201,
@@ -761,11 +757,11 @@ export const replyToTicket = async (data, userId) => {
 
   const updated = await findTicketOrFail(ticket.id);
   try {
-    emitSupportMessageToUserAndAdmins(updated, createdMessage);
+    emitSupportMessageToUserAndAdmins(updated, createdMessage, data?.clientMessageId);
   } catch (error) {
     console.warn("[support] Realtime emit failed for user reply:", error.message);
   }
-  await notifySupportMessage(updated, createdMessage, "admin");
+  void notifySupportMessage(updated, createdMessage, "admin");
   return {
     status: 200,
     message: "Reply sent",
@@ -925,7 +921,7 @@ export const adminReply = async (data, adminId) => {
 
   const updated = await findTicketOrFail(ticket.id);
   try {
-    emitSupportMessageToUserAndAdmins(updated, createdMessage);
+    emitSupportMessageToUserAndAdmins(updated, createdMessage, data?.clientMessageId);
   } catch (error) {
     console.warn("[support] Realtime emit failed for admin reply:", error.message);
   }

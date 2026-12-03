@@ -52,7 +52,8 @@ export const decodeAttachmentUpload = (base64, fileName) => {
   }
 
   const payload = stripDataUrl(base64);
-  const sizeInBytes = Math.floor((payload.length * 3) / 4);
+  const padding = payload.endsWith("==") ? 2 : payload.endsWith("=") ? 1 : 0;
+  const sizeInBytes = Math.floor((payload.length * 3) / 4) - padding;
   if (sizeInBytes > MAX_ATTACHMENT_BYTES) {
     return {
       error: { status: 400, message: "Attachment is too large (max 5MB)" },
