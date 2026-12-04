@@ -35,10 +35,14 @@ jest.mock("../../config/db.js", () => ({
     note: { deleteMany: jest.fn() },
     readHistory: { deleteMany: jest.fn() },
     userQuizAnswer: { deleteMany: jest.fn() },
-    userPlanProgress: { deleteMany: jest.fn() },
+    userPlanProgress: { deleteMany: jest.fn(), count: jest.fn() },
     verification: { deleteMany: jest.fn() },
     message: { deleteMany: jest.fn() },
-    dailyVerse: { deleteMany: jest.fn() },
+    dailyVerse: { deleteMany: jest.fn(), count: jest.fn() },
+    dailyDevotion: { count: jest.fn() },
+    dailyExegesis: { count: jest.fn() },
+    readingPlan: { count: jest.fn() },
+    $queryRaw: jest.fn(),
     subscriptionEvent: { create: jest.fn() },
   },
 }));
@@ -52,7 +56,7 @@ jest.mock("../../utils/emailTemplates.js", () => ({
   default: {},
 }));
 
-const { deleteUser, getUsersByAdmin } = require("./service.js");
+const { deleteUser, getUsersByAdmin, getAdminDashboardStats } = require("./service.js");
 // Capture the Stripe instance the service constructed at module load.
 const stripeInstance = require("stripe").default.mock.results[0].value;
 const { prisma: mockPrisma } = require("../../config/db.js");
@@ -68,6 +72,36 @@ const payingUser = {
   profilePhotoUrl: "https://cdn.example.com/profile-photo.jpg",
   coverPhotoUrl: "/media/covers/cover.jpg",
 };
+
+test("returns a zero-filled signup history and real dashboard summary totals", async () => {
+  jest.useFakeTimers().setSystemTime(new Date("2026-12-03T12:00:00Z"));
+  try {
+    mockPrisma.systemUser.count.mockResolvedValue(6);
+    mockPrisma.readingPlan.count.mockResolvedValue(2);
+    mockPrisma.userPlanProgress.count.mockResolvedValue(0);
+    mockPrisma.dailyVerse.count.mockResolvedValue(4);
+    mockPrisma.dailyDevotion.count.mockResolvedValue(2);
+    mockPrisma.dailyExegesis.count.mockResolvedValue(1);
+    mockPrisma.$queryRaw.mockResolvedValue([{ date: "2026-12-02", count: 4n }]);
+
+    const result = await getAdminDashboardStats();
+    expect(result).toMatchObject({ status: 200, data: {
+      publishedDailyContent: 7, activeSubscriptions: 6, totalPlans: 2, signupDailyAverage: 2,
+    } });
+    expect(result.data.dailySignups).toHaveLength(14);
+    expect(result.data.dailySignups.slice(-3)).toEqual([
+      { date: "2026-12-01", count: 0 },
+      { date: "2026-12-02", count: 4 },
+      { date: "2026-12-03", count: 0 },
+    ]);
+    expect(mockPrisma.systemUser.count).toHaveBeenCalledWith({ where: {
+      accountStatus: "active", subscriptionTier: { not: "free" },
+      accessExpiresAt: { gt: new Date("2026-12-03T12:00:00Z") },
+    } });
+  } finally {
+    jest.useRealTimers();
+  }
+});
 
 describe('user list account lifecycle', () => {
   beforeEach(() => {

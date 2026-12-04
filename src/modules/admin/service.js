@@ -473,14 +473,14 @@ export const createUser = async (data, adminId) => {
 
 export const getAdminDashboardStats = async () => {
   const now = new Date();
-  const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
-  const startOfToday = new Date(
-    now.getFullYear(),
-    now.getMonth(),
-    now.getDate(),
-  );
-  const startOfTomorrow = new Date(startOfToday);
-  startOfTomorrow.setDate(startOfTomorrow.getDate() + 1);
+  const startOfToday = new Date(now);
+  startOfToday.setUTCHours(0, 0, 0, 0);
+  const startOfMonth = new Date(startOfToday);
+  startOfMonth.setUTCDate(1);
+  const dayMs = 24 * 60 * 60 * 1000;
+  const startOfTomorrow = new Date(startOfToday.getTime() + dayMs);
+  const signupDays = 14;
+  const signupStart = new Date(startOfTomorrow.getTime() - signupDays * dayMs);
 
   const [
     totalUsers,
@@ -496,6 +496,11 @@ export const getAdminDashboardStats = async () => {
     completedEnrollments,
     newUsersThisMonth,
     newUsersToday,
+    dailyVerses,
+    dailyDevotions,
+    dailyExegeses,
+    activeSubscriptions,
+    signupsByDate,
   ] = await Promise.all([
     prisma.systemUser.count(),
     prisma.systemUser.count({ where: { status: true } }),
@@ -508,11 +513,30 @@ export const getAdminDashboardStats = async () => {
     prisma.readingPlan.count({ where: { isActive: true } }),
     prisma.userPlanProgress.count(),
     prisma.userPlanProgress.count({ where: { isCompleted: true } }),
-    prisma.systemUser.count({ where: { createdOn: { gte: startOfMonth } } }),
+    prisma.systemUser.count({ where: { createdOn: { gte: startOfMonth, lt: startOfTomorrow } } }),
     prisma.systemUser.count({
       where: { createdOn: { gte: startOfToday, lt: startOfTomorrow } },
     }),
+    prisma.dailyVerse.count({ where: { isPublished: true } }),
+    prisma.dailyDevotion.count({ where: { isPublished: true } }),
+    prisma.dailyExegesis.count({ where: { isPublished: true } }),
+    prisma.systemUser.count({ where: {
+      accountStatus: "active",
+      subscriptionTier: { not: "free" },
+      accessExpiresAt: { gt: now },
+    } }),
+    prisma.$queryRaw`
+      SELECT to_char(created_on, 'YYYY-MM-DD') AS date, COUNT(*) AS count
+      FROM system_users
+      WHERE created_on >= ${signupStart} AND created_on < ${startOfTomorrow}
+      GROUP BY 1
+    `,
   ]);
+  const countsByDate = new Map(signupsByDate.map(({ date, count }) => [date, Number(count)]));
+  const dailySignups = Array.from({ length: signupDays }, (_, index) => {
+    const date = new Date(signupStart.getTime() + index * dayMs).toISOString().slice(0, 10);
+    return { date, count: countsByDate.get(date) ?? 0 };
+  });
 
   return {
     status: 200,
@@ -527,6 +551,10 @@ export const getAdminDashboardStats = async () => {
       memberCount,
       newUsersThisMonth,
       newUsersToday,
+      signupDailyAverage: newUsersThisMonth / startOfToday.getUTCDate(),
+      dailySignups,
+      publishedDailyContent: dailyVerses + dailyDevotions + dailyExegeses,
+      activeSubscriptions,
       totalPlans,
       activePlans,
       totalEnrollments,
