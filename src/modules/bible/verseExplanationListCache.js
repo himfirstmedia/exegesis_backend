@@ -21,7 +21,7 @@ export async function cachedVerseExplanationList(options, load) {
   const result = await readCachedPage(options, load, revision, redis);
   // Stamp even cached responses so clients can detect an import or edit
   // between offset-page requests.
-  return result.status === 200 && options.listPreview
+  return result.status === 200 && options.listPreview && !options.cursorPagination
     ? { ...result, data: { ...result.data, listRevision: revision } }
     : result;
 }
@@ -35,7 +35,7 @@ async function readCachedPage(options, load, revision, redis) {
   if (pending.has(key)) return pending.get(key);
 
   // Free text is cached only in bounded process memory, not as unbounded Redis keys.
-  const sharePage = redis && !options.search && !options.creatorName;
+  const sharePage = redis && !options.search && !options.creatorName && !options.cursor;
   const task = (async () => {
     const shared = sharePage ? await cache.get(namespace, key) : null;
     if (shared) return shared;

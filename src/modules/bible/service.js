@@ -1462,10 +1462,41 @@ const latestActivityTime = (item) => {
   return Math.max(time(item?.createdOn), time(item?.updatedOn)) || time(item?.studyCreatedOn);
 };
 
-export const getAllVersesExplanation = (data = {}) => {
+function readExplanationCursor(value) {
+  if (typeof value !== "string" || !/^[\w-]{1,512}$/.test(value)) return null;
+  try {
+    const { activity, bookName, chapter, verseNumber, id } = JSON.parse(Buffer.from(value, "base64url").toString());
+    if (typeof bookName !== "string" || !bookName || bookName.length > 100 ||
+        ![chapter, verseNumber, id].every(number => typeof number === "string" &&
+          /^\d{1,19}$/.test(number) && BigInt(number) <= 9223372036854775807n) ||
+        (activity !== null && (typeof activity !== "string" || new Date(activity).toISOString() !== activity))) {
+      return null;
+    }
+    return { activity, bookName, chapter, verseNumber, id };
+  } catch {
+    return null;
+  }
+}
+
+function writeExplanationCursor(row) {
+  return Buffer.from(JSON.stringify({
+    activity: row.activity?.toISOString() ?? null,
+    bookName: row.bookName,
+    chapter: String(row.chapter),
+    verseNumber: String(row.verseNumber),
+    id: String(row.id),
+  })).toString("base64url");
+}
+
+export const getAllVersesExplanation = async (data = {}) => {
   const text = (value) => String(value ?? "").trim();
   const chapter = Number(data.chapter);
   const page = parseInt(data.page, 10);
+  const cursorPagination = data.listPreview === true && data.cursorPagination === true;
+  const cursor = cursorPagination && data.cursor != null ? readExplanationCursor(data.cursor) : null;
+  if (cursorPagination && data.cursor != null && !cursor) {
+    return { status: 400, message: "Invalid verse explanation cursor" };
+  }
   return cachedVerseExplanationList({
     pageNum: Number.isSafeInteger(page) ? Math.max(1, Math.min(page, 2147483647)) : 1,
     pageSizeNum: Math.max(1, Math.min(parseInt(data.pageSize, 10) || 20, 50)),
@@ -1476,14 +1507,16 @@ export const getAllVersesExplanation = (data = {}) => {
     lang: normalizeLanguage(data.lang || "en"),
     includeSource: Boolean(data.includeSource),
     listPreview: data.listPreview === true,
+    cursorPagination,
+    cursor,
   }, loadVerseExplanationPage);
 };
 
 async function loadVerseExplanationPage(options) {
   const {
-    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview,
+    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview, cursorPagination, cursor,
   } = options;
-  const offset = (pageNum - 1) * pageSizeNum;
+  const offset = cursorPagination ? 0 : (pageNum - 1) * pageSizeNum;
 
   const whereClause = {};
   if (bookName) whereClause.bookName = bookName;
@@ -1520,9 +1553,11 @@ async function loadVerseExplanationPage(options) {
   }
 
   const useIndexedBrowse = listPreview && Object.keys(whereClause).length === 0;
-  const [explanations, totalCount] = useIndexedBrowse
-    ? await browseVerseExplanationPage(offset, pageSizeNum)
-    : await rankFilteredExplanations(whereClause, offset, pageSizeNum);
+  const limit = cursorPagination ? pageSizeNum + 1 : pageSizeNum;
+  const [candidates, totalCount] = useIndexedBrowse
+    ? await browseVerseExplanationPage(offset, limit, cursor)
+    : await rankFilteredExplanations(whereClause, offset, limit, cursor);
+  const explanations = candidates.slice(0, pageSizeNum);
 
   const pageContent = explanations.length ? await prisma.verseExplanation.findMany({
     where: { id: { in: explanations.map(row => row.id) } },
@@ -1559,11 +1594,24 @@ async function loadVerseExplanationPage(options) {
     page: pageNum,
     pageSize: pageSizeNum,
     totalPages: Math.ceil(totalCount / pageSizeNum),
+    ...(cursorPagination && {
+      nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
+    }),
   });
   return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview });
 }
 
-async function rankFilteredExplanations(whereClause, offset, pageSizeNum) {
+function compareExplanationRows(a, b) {
+  const compareBigInt = (left, right) => left < right ? -1 : left > right ? 1 : 0;
+  const byActivity = (b.activity?.getTime() ?? -Infinity) - (a.activity?.getTime() ?? -Infinity);
+  return byActivity ||
+    a.bookName.localeCompare(b.bookName) ||
+    compareBigInt(a.chapter, b.chapter) ||
+    compareBigInt(a.verseNumber, b.verseNumber) ||
+    compareBigInt(a.id, b.id);
+}
+
+async function rankFilteredExplanations(whereClause, offset, pageSizeNum, cursor) {
   // Rank inexpensive metadata before reading any editorial text or resolving users.
   const matchedRows = await prisma.verseExplanation.findMany({
     where: whereClause,
@@ -1578,6 +1626,13 @@ async function rankFilteredExplanations(whereClause, offset, pageSizeNum) {
     },
   });
   const totalCount = matchedRows.length;
+  const boundary = cursor && {
+    bookName: cursor.bookName,
+    activity: cursor.activity && new Date(cursor.activity),
+    chapter: BigInt(cursor.chapter),
+    verseNumber: BigInt(cursor.verseNumber),
+    id: BigInt(cursor.id),
+  };
 
   const explanations = matchedRows
     .map(({ sharedStudy, ...row }) => {
@@ -1586,17 +1641,11 @@ async function rankFilteredExplanations(whereClause, offset, pageSizeNum) {
       if (!row.createdOn && !row.updatedOn && sharedStudy?.createdOn) {
         row.studyCreatedOn = sharedStudy.createdOn;
       }
-      return row;
+      const activity = latestActivityTime(row);
+      return { ...row, activity: activity ? new Date(activity) : null };
     })
-    .sort((a, b) => {
-      const byActivity = latestActivityTime(b) - latestActivityTime(a);
-      if (byActivity) return byActivity;
-      return (
-        String(a?.bookName || "").localeCompare(String(b?.bookName || "")) ||
-        Number(a?.chapter || 0) - Number(b?.chapter || 0) ||
-        Number(a?.verseNumber || 0) - Number(b?.verseNumber || 0)
-      );
-    })
+    .filter(row => !boundary || compareExplanationRows(row, boundary) > 0)
+    .sort(compareExplanationRows)
     .slice(offset, offset + pageSizeNum);
 
   return [explanations, totalCount];

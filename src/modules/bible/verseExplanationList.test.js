@@ -67,6 +67,35 @@ describe("getAllVersesExplanation localization", () => {
     jest.clearAllMocks();
   });
 
+  test("continues a filtered list after new content is inserted and the boundary row is deleted", async () => {
+    const row = (id, verseNumber, createdOn) => ({
+      ...record(), id: BigInt(id), verseNumber: BigInt(verseNumber), createdOn, updatedOn: null, createdBy: null,
+    });
+    const date = new Date("2026-01-01T00:00:00Z");
+    const first = row(10, 1, date);
+    const second = row(11, 2, date);
+    const third = row(12, 3, null);
+    prisma.verseExplanation.findMany
+      .mockResolvedValueOnce([first, second, third])
+      .mockResolvedValueOnce([first]);
+    const params = { bookName: "John", pageSize: 1, listPreview: true, cursorPagination: true };
+    const page1 = await getAllVersesExplanation(params);
+    expect(page1.data.explanations.map(item => item.id)).toEqual([10]);
+
+    prisma.verseExplanation.findMany
+      .mockResolvedValueOnce([row(13, 4, new Date("2026-02-01T00:00:00Z")), second, third])
+      .mockResolvedValueOnce([second]);
+    const page2 = await getAllVersesExplanation({ ...params, page: 2, cursor: page1.data.nextCursor });
+    expect(page2.data.explanations.map(item => item.id)).toEqual([11]);
+
+    prisma.verseExplanation.findMany
+      .mockResolvedValueOnce([second, third])
+      .mockResolvedValueOnce([third]);
+    const page3 = await getAllVersesExplanation({ ...params, page: 3, cursor: page2.data.nextCursor });
+    expect(page3.data.explanations.map(item => item.id)).toEqual([12]);
+    expect(page3.data.nextCursor).toBeNull();
+  });
+
   test("shows a linked study date for an undated explanation without inventing a root timestamp", async () => {
     const studyDate = new Date("2025-12-01T10:00:00.000Z");
     prisma.verseExplanation.findMany.mockResolvedValue([
