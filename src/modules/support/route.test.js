@@ -76,11 +76,6 @@ let base;
 beforeAll(() => {
   process.env.JWT_SECRET = 'support-test-secret';
   ({ server, base } = startServer());
-  // The auth middleware checks account status on every request.
-  prisma.systemUser.findUnique.mockResolvedValue({
-    status: true,
-    accountStatus: 'active',
-  });
 });
 
 afterAll(() => {
@@ -89,10 +84,11 @@ afterAll(() => {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  prisma.systemUser.findUnique.mockResolvedValue({
+  prisma.systemUser.findUnique.mockImplementation(async ({ where }) => ({
     status: true,
     accountStatus: 'active',
-  });
+    userRole: where.id === ADMIN_ID ? 1 : 2,
+  }));
   prisma.systemUser.findMany.mockResolvedValue([]);
   prisma.message.create.mockResolvedValue({});
 });

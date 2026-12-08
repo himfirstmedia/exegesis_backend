@@ -65,6 +65,12 @@ test('extracts the editor fields, Strong’s labels and cross-reference ranges',
   ]);
 });
 
+test('accepts Verse Introduce as the introduction heading', () => {
+  const text = document().replace('Practical Introduction', 'Verse Introduce');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.studyMetadata.introduction).toBe('Many people struggle with uncertainty.');
+});
+
 test.each([1, 2])('resolves an unnumbered Thessalonians range to %i Thessalonians from verse headings', number => {
   const text = [1, 2].map(verse => document().replace('Ecclesiastes 6:10', `${number} Thessalonians 1:${verse}`)
     .replace('Psalm 115:3', `${3 - number} Thessalonians 1:1`)).join('\n\n');
@@ -148,6 +154,21 @@ test.each([
       .toThrow(`Missing cross-reference insight: ${heading} (BSB).`);
   });
 
+test('separates unlabeled commentary when an unpunctuated BSB quotation omits quotation marks', () => {
+  const referenceText = 'Then the LORD said to Moses, Speak to the Israelites and tell them: After you enter the land that I am giving you as a home';
+  const commentary = 'The opening of Numbers 15 moves directly from Israel’s failure toward God’s instructions for its future.';
+  const text = document().replace('Ecclesiastes 6:10 (BSB)', 'Numbers 15:2 BSB')
+    .replace('Psalm 115:3 (BSB)\nOur God is in heaven; He does as He pleases.\nInsight: God is sovereign.',
+      `Numbers 15:1–2 BSB\n${referenceText}\n ${commentary}`);
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Numbers', chapter: 15, verseNumber: 1, verseEnd: 2, referenceText, commentary,
+  });
+  const wrappedQuote = referenceText.replace('Moses, ', 'Moses,\n');
+  expect(() => parseExplanationDocument(text.replace(`${referenceText}\n ${commentary}`, wrappedQuote), { isVerse }))
+    .toThrow('Missing cross-reference insight: Numbers 15:1–2 BSB.');
+});
+
 test('accepts a dash-ended cross-reference quotation that differs slightly from the bundled BSB text', () => {
   const commentary = 'God never concealed the strength of the peoples Israel would encounter.';
   const text = document()
@@ -226,6 +247,144 @@ test('accepts Markdown emphasis markers left inside word-study and cross-referen
   });
 });
 
+test('accepts numbered study section headings and Full Background', () => {
+  const text = document()
+    .replace('Practical Introduction', '1. Verse Introduction')
+    .replace('\nBackground\n', '\n2. Full Background\n')
+    .replace('Detailed Strong’s Concordance Word Study', '3. Strong’s Concordance Word Study')
+    .replace('1 Practical Applications for Today', '4. Five Practical Applications for Today')
+    .replace('Biblical Insights and Cross References', '5. Insights and Cross References');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.studyMetadata.introduction).toBe('Many people struggle with uncertainty.');
+  expect(entry.studyMetadata.backgroundAuthor).toBe('Solomon reflects on wisdom.');
+  expect(entry.wordStudies).toHaveLength(1);
+  expect(entry.practicalApps).toHaveLength(1);
+  expect(entry.themes.map(({ themeName }) => themeName)).toEqual(['Trust', 'Wisdom']);
+});
+
+test('accepts parenthesized IDs, language labels, and inline word-study definitions', () => {
+  const text = document().replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+    'Strong Concordance Word Study',
+    'The Hebrew words in this verse help explain its meaning.',
+    '1. Shibboleth — H7641 (Shibboleth)',
+    'Meaning: A test word.',
+    '2. Grandsons — H1121 (Ben, with the meaning determined by context)',
+    'Meaning: Descendants.',
+    '   * Hurried – Hebrew: māhar (Strong’s H4116): To hasten or act promptly.',
+    '   * Word Study Insight: māhar (H4116) and rûts (H7323) convey urgency.',
+  ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([
+    expect.objectContaining({
+      surfaceText: 'Shibboleth - Shibboleth', strongsId: 'H7641',
+      customDefinition: expect.stringContaining('The Hebrew words in this verse help explain its meaning.'),
+    }),
+    expect.objectContaining({
+      surfaceText: 'Grandsons - Ben', strongsId: 'H1121',
+      customDefinition: expect.stringContaining('with the meaning determined by context'),
+    }),
+    expect.objectContaining({
+      surfaceText: 'Hurried - māhar', strongsId: 'H4116',
+      customDefinition: expect.stringContaining('To hasten or act promptly.'),
+    }),
+  ]);
+  expect(entry.wordStudies[2].customDefinition).toContain('Word Study Insight');
+});
+
+test('accepts a descriptive suffix after a cross-reference heading', () => {
+  const text = document().replace('Psalm 115:3 (BSB)', 'Psalm 115:3 (BSB) – God’s Sovereign Rule');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences).toHaveLength(2);
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Psalms', chapter: 115, verseNumber: 3, commentary: 'God is sovereign.',
+  });
+});
+
+test('imports a verse that omits the cross-reference section', () => {
+  const text = document().replace(/\nCross References\n[\s\S]+?(?=\nFinal Thoughts)/, '');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences).toEqual([]);
+});
+
+test('accepts surface and transliteration word headings with stray parentheses', () => {
+  const text = document().replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+    'Strong’s Concordance Word Study',
+    '● Walk  Halak -  Strong’s H1980)',
+    "To go, proceed, or conduct one's life.",
+    '● Law  Torah-  Strong’s H8451)=',
+    'Instruction or teaching.',
+    '● Tree  Ets -Strong’s H6086',
+    'A tree planted by water.',
+    '● Not So  Lo Ken- Strong’s H3808',
+    'The wicked are not so.',
+    '● Chaff (Hebrew: Mots - Strong’s H4671',
+    'Worthless husks.',
+    '● Cast Away  Shalak  Strong’s H7993',
+    'To throw away.',
+    "● Break (Hebrew: Ra'a (רָעַע) Strong's H7489)",
+    'To break.',
+    '● Heavens- (shamayim – Strong’s H8064)',
+    'The heavens.',
+    '● God of My Righteousness — tsidqi (Strong’s / H6664)',
+    'God is righteous.',
+  ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies.map(({ surfaceText, strongsId }) => [surfaceText, strongsId])).toEqual([
+    ['Walk - Halak', 'H1980'],
+    ['Law - Torah', 'H8451'],
+    ['Tree - Ets', 'H6086'],
+    ['Not So - Lo Ken', 'H3808'],
+    ['Chaff - Mots', 'H4671'],
+    ['Cast Away - Shalak', 'H7993'],
+    ["Break - Ra'a", 'H7489'],
+    ['Heavens - shamayim', 'H8064'],
+    ['God of My Righteousness - tsidqi', 'H6664'],
+  ]);
+  expect(entry.wordStudies[6].customDefinition).toContain('Hebrew: רָעַע');
+});
+
+test('recognizes unnumbered verse headers and background headings without colons', () => {
+  const second = document(11)
+    .replace('Section1. Mention the Verse', 'Mention the Verse')
+    .replace('Section2. Explanation', '2Explanation')
+    .replace('Section3. Learn More', '3. Learn More')
+    .replace('Background\nAuthor\nSolomon reflects on wisdom.\nBook\nEcclesiastes explores the meaning of life.\nContext\nThe chapter describes human limitations.',
+      'Full Background on the Verse, Book, and Author\n* Author  Solomon reflects on wisdom.\n* Book  Ecclesiastes explores the meaning of life.\n* Context The chapter describes human limitations.');
+  const entries = parseExplanationDocument(`${document()}\n\n${second}`, { isVerse, range: 'Ecclesiastes 6:10-11' });
+  expect(entries).toHaveLength(2);
+  expect(entries[1].studyMetadata).toMatchObject({
+    backgroundAuthor: 'Solomon reflects on wisdom.',
+    backgroundBook: 'Ecclesiastes explores the meaning of life.',
+    backgroundContext: 'The chapter describes human limitations.',
+  });
+});
+
+test('keeps commentary citing a verse range after a wrapped BSB quotation', () => {
+  const quotation = [9, 10].map(verseNumber => isVerse.quotation({ bookName: 'Daniel', chapter: 7, verseNumber })).join('\n');
+  const commentary = 'Daniel describes divine judgment, complementing Psalm 9:1–2 (BSB). God judges with authority.';
+  const text = document().replace('Psalm 115:3 (BSB)\nOur God is in heaven; He does as He pleases.\nInsight: God is sovereign.',
+    `1. Daniel 7:9–10 (BSB)\n${quotation}\n${commentary}`);
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({ bookName: 'Daniel', chapter: 7, verseNumber: 9, verseEnd: 10, referenceText: quotation, commentary });
+});
+
+test('preserves separated verses and their quotations as distinct cross references', () => {
+  const quotes = [6, 8].map(verseNumber => isVerse.quotation({ bookName: 'Psalms', chapter: 118, verseNumber }));
+  const text = document().replace('Psalm 115:3 (BSB)\nOur God is in heaven; He does as He pleases.\nInsight: God is sovereign.',
+    `* Psalm 118:6, 8 (BSB)\n${quotes.join(' ')}\n* The psalm contrasts fear with trust.`);
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences.slice(0, 2)).toEqual([6, 8].map((verseNumber, sortOrder) => ({
+    bookName: 'Psalms', chapter: 118, verseNumber, verseEnd: null, sortOrder,
+    referenceText: quotes[sortOrder], commentary: 'The psalm contrasts fear with trust.',
+  })));
+});
+
+test('reads a chapterless citation in a single-chapter book', () => {
+  const text = document().replace('Psalm 115:3 (BSB)', '3 John 4 (BSB)');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({ bookName: '3 John', chapter: 1, verseNumber: 4 });
+});
+
 test('accepts a concept word study that has no Strong’s number', () => {
   const text = document()
     .replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
@@ -268,15 +427,15 @@ test('accepts concept-only word studies without original-language metadata', () 
   ]);
 });
 
-test('accepts a bulleted Explanation label between a cross-reference quotation and its commentary', () => {
+test.each(['* Explanation:', '* :'])('accepts %s between a cross-reference quotation and its commentary', label => {
   const commentary = 'Matthew applies Micah’s Bethlehem prophecy to Jesus.';
   const text = document()
-    .replace('Ecclesiastes 6:10 (BSB)', 'Micah 5:1 (BSB)')
+    .replace('Ecclesiastes 6:10 (BSB)', 'Micah 5:1 (BSB – preferred wording)')
     .replace(/^Cross References\n[\s\S]+?(?=\nFinal Thoughts)/m, [
       'Cross References',
       '   * Matthew 2:5–6 (BSB)',
       'In Bethlehem in Judea, they replied, for this is what the prophet has written.',
-      '   * Explanation:',
+      `   ${label}`,
       commentary,
     ].join('\n'));
   const [entry] = parseExplanationDocument(text, { isVerse });
@@ -301,7 +460,14 @@ test('accepts unlabeled cross-reference commentary starting with the numbered pa
     .toThrow('Missing cross-reference insight: 2 Peter 3:10 (BSB).');
 });
 
-test.each(['BSB', '(BSB)', '— Berean Standard Bible'])('accepts mixed document headings with the %s edition label', edition => {
+test.each([
+  'BSB',
+  '(BSB)',
+  '— Berean Standard Bible',
+  '— Berean Standard Bible (BSB)',
+  '– Berean Standard Bible (BSB)',
+  'Berean Standard Bible (BSB)',
+])('accepts mixed document headings with the %s edition label', edition => {
   const judges = document().replace('Ecclesiastes 6:10 (BSB)', `Judges 1:1 ${edition}`)
     .replace('Section2. Explanation', 'Section Section 2. Explanation')
     .replace('Author\nSolomon', 'Author; Solomon')

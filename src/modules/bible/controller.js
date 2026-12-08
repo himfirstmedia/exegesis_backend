@@ -172,6 +172,10 @@ export const deleteFavorite = async (req, res) => {
 export const getVerseExplanation = async (req, res) => {
   try {
     const result = await bibleService.getVerseExplanation(req.body);
+    if (result.status === 200) {
+      const { createdBy, updatedBy, createdOn, updatedOn, sortOrder, sharedStudyId, sharedStudyVersion, ...publicData } = result.data;
+      return res.status(200).json(formatApiResponse({ ...result, data: publicData }));
+    }
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error("Get verse explanation error:", error);
@@ -180,13 +184,14 @@ export const getVerseExplanation = async (req, res) => {
       .json(
         formatApiResponse({
           status: 500,
-          message: "Error getting verse explanation: " + error.message,
+          message: "Error getting verse explanation",
         }),
       );
   }
 };
 
 export const getVerseExplanationForEdit = async (req, res) => {
+  res.set("Cache-Control", "no-store");
   try {
     const result = await bibleService.getVerseExplanationForEdit(req.body);
     return res.status(result.status).json(formatApiResponse(result));
@@ -216,9 +221,9 @@ export const addVerseExplanation = async (req, res) => {
   }
 };
 
-export const getAllVersesExplanation = async (req, res) => {
+const listVerseExplanations = async (req, res, publicList) => {
   try {
-    const result = await bibleService.getAllVersesExplanation(req.body);
+    const result = await bibleService.getAllVersesExplanation(req.body, { publicList });
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error("Get all verse explanations error:", error);
@@ -227,10 +232,16 @@ export const getAllVersesExplanation = async (req, res) => {
       .json(
         formatApiResponse({
           status: 500,
-          message: "Error getting verse explanations: " + error.message,
+          message: "Error getting verse explanations",
         }),
       );
   }
+};
+
+export const getAllVersesExplanation = (req, res) => listVerseExplanations(req, res, true);
+export const getAdminVersesExplanations = (req, res) => {
+  res.set("Cache-Control", "no-store");
+  return listVerseExplanations(req, res, false);
 };
 
 export const addVerseNote = async (req, res) => {

@@ -34,6 +34,7 @@ router.post(
   "/get-all-verses-explanation",
   bibleController.getAllVersesExplanation,
 );
+router.post("/get-admin-verses-explanations", authenticate, requireAdmin, bibleController.getAdminVersesExplanations);
 router.post(
   "/delete-verse-explanation",
   authenticate,

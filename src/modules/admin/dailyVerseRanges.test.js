@@ -1,6 +1,6 @@
 jest.mock('stripe', () => ({ __esModule: true, default: jest.fn().mockImplementation(() => ({})) }));
 jest.mock('../../config/db.js', () => ({ prisma: {
-  dailyVerse: { create: jest.fn(), update: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn() },
+  dailyVerse: { create: jest.fn(), update: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), count: jest.fn() },
   dailyDevotion: { findFirst: jest.fn() },
   $transaction: jest.fn(),
 } }));
@@ -26,7 +26,7 @@ jest.mock('../shared-study/repository.js', () => ({
 const { prisma } = require('../../config/db.js');
 const { cache } = require('../../services/cacheService.js');
 const { getVerse } = require('../bible-translations/service.js');
-const { addDailyVerse, addDailyDevotion, checkDailyVerseDate } = require('./service.js');
+const { addDailyVerse, addDailyDevotion, checkDailyVerseDate, getAllDailyVerses } = require('./service.js');
 const { addVerseExplanation, fetchVerseTextWithFallback, getVerseExplanationForEdit } = require('../bible/service.js');
 const { validVerseRange, verseEndData } = require('../../utils/verseRange.js');
 
@@ -40,6 +40,22 @@ beforeEach(() => {
 });
 
 const verse = { bookName: 'Genesis', chapter: 3, verseNumber: 6, verseEnd: 10, displayDate: '2026-11-18', explanation: 'Explanation' };
+
+test('a daily verse saved with takeaways returns them intact when loaded by ID', async () => {
+  const takeaways = JSON.stringify(['One\nSecond paragraph', 'Two', 'Three']);
+  await addDailyVerse({ ...verse, takeaways }, 'admin-1');
+  const saved = prisma.dailyVerse.create.mock.results[0].value;
+  prisma.dailyVerse.findMany.mockResolvedValueOnce([await saved]);
+  prisma.dailyVerse.count.mockResolvedValueOnce(1);
+  const result = await getAllDailyVerses({ id: 1, size: 1 });
+  expect(prisma.dailyVerse.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { id: 1n }, take: 1 }));
+  expect(result.data.content[0]).toMatchObject({ id: 1, takeaways });
+});
+
+test.each(['[]', '9223372036854775808', 0, -1, 1.5])('rejects an invalid daily verse ID (%s) before querying', async id => {
+  expect(await getAllDailyVerses({ id, size: 1 })).toMatchObject({ status: 400 });
+  expect(prisma.dailyVerse.findMany).not.toHaveBeenCalled();
+});
 
 test.each([undefined, 9])('daily verse create/edit preserves range (id: %s)', async id => {
   const result = await addDailyVerse({ ...verse, id }, 'admin-1');

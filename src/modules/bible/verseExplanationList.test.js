@@ -288,6 +288,19 @@ describe("getAllVersesExplanation localization", () => {
     );
   });
 
+  test("public readers cannot request editor source, creator searches, or editor metadata", async () => {
+    prisma.verseExplanation.findMany.mockResolvedValue([record()]);
+    const result = await getAllVersesExplanation(
+      { bookName: "John", listPreview: true, includeSource: true, creatorName: "Editor", search: "Son" },
+      { publicList: true },
+    );
+    expect(result.data.explanations[0]).toMatchObject({ id: 7, bookName: "John" });
+    expect(result.data.explanations[0]).not.toHaveProperty("source");
+    expect(result.data.explanations[0]).not.toHaveProperty("creatorName");
+    expect(result.data.explanations[0]).not.toHaveProperty("updatedOn");
+    expect(prisma.systemUser.findMany).not.toHaveBeenCalled();
+  });
+
   test("reuses identical page requests, separates language and preview settings, and invalidates stale pages", async () => {
     prisma.verseExplanation.findMany.mockResolvedValue([record()]);
     prisma.systemUser.findMany.mockResolvedValue([]);

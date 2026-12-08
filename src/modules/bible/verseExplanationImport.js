@@ -3,20 +3,27 @@ import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
 
 const space = String.raw`[^\S\r\n]`;
 const bsbName = String.raw`(?:BSB|Berean${space}+Standard${space}+Bible)`;
-const bsbSuffix = String.raw`${space}+(?:[-–—]${space}*)?(?:\(${bsbName}\)|${bsbName})`;
+const bsbLabel = String.raw`(?:${bsbName}(?:${space}*[-–—]${space}*preferred${space}+wording)?)`;
+const bsbSuffix = String.raw`${space}+(?:[-–—]${space}*)?(?:\(${bsbLabel}\)|${bsbLabel}(?:${space}*\(${bsbName}\))?)`;
 const referenceCore = String.raw`([^\r\n]+?)[^\S\r\n]+(\d+):(\d+)(?:[^\S\r\n]*[-–—][^\S\r\n]*(\d+))?`;
 const referencePattern = new RegExp(`^${referenceCore}(?:${bsbSuffix})?$`, 'i');
 const explicitBsbHeading = new RegExp(`^${referenceCore}${bsbSuffix}$`, 'i');
 const headingReference = new RegExp(`^${referenceCore}(?=${space}|$)`, 'i');
+const verseSpan = String.raw`\d+(?:${space}*[-–—]${space}*\d+)?`;
+const singleChapterBook = String.raw`(?:Obadiah|Philemon|[23]${space}+John|Jude)`;
+const crossPassage = String.raw`(?:(?:[123]${space}+)?[\p{L}]+(?:${space}+[\p{L}]+){0,2}${space}+\d+:|${singleChapterBook}${space}+)${verseSpan}(?:,${space}*${verseSpan})*`;
 const crossReferenceSection = new RegExp(String.raw`^cross\s+references?(?:\s+\d+)?(${bsbSuffix})?$`, 'i');
 const bullet = /^[*•●-]\s*/;
 const numberedItem = String.raw`\d+[.)][ \t]+`;
 const numberedWord = new RegExp(`^${numberedItem}`);
 const numberedSection = String.raw`(?:section\s+\d+\s*[.:\-–—]?\s*)?`;
-const wordStudySection = new RegExp(String.raw`^\.?\s*${numberedSection}(?:detailed\s+)?strong(?:['’]s)?\s+concordance\s+word(?:\s+stud(?:y|ies))?$`, 'i');
+const wordStudySection = new RegExp(String.raw`^\.?\s*${numberedSection}(?:\d+\s*[.):\-–—]\s*)?(?:detailed\s+)?strong(?:['’]s)?\s+concordance\s+word(?:\s+stud(?:y|ies))?$`, 'i');
 const practicalSection = new RegExp(String.raw`^${numberedSection}(?:\d+\s*[.):\-–—]?\s*)?(?:five\s+)?practical applications?(?: for today)?$`, 'i');
-const explanationSection = /^(?:section\s+)?section\s*2\s*[.:\-–—]?\s*(?:explanation|explanaton|explaination|explain the verse)?\s*:?$/i;
-const introductionSection = /^(?:practical|verses?)\s*introduction(?:\s+to the verses?)?\s*:?$/i;
+const numberedHeading = String.raw`(?:\d+[.):\-–—]\s*)?`;
+const explanationSection = /^(?:(?:section\s+)?section\s*)?2\s*[.:\-–—]?\s*(?:explanation|explanaton|explaination|explain the verse)?\s*:?$/i;
+const introductionSection = new RegExp(String.raw`^${numberedHeading}(?:(?:practical|verses?)\s*introduction(?:\s+to the verses?)?|verse\s+introduce)\s*:?$`, 'i');
+const backgroundSection = new RegExp(String.raw`^\.?[ \t]*${numberedHeading}(?:full\s+)?background(?:\s+on the verse,\s+book,?\s+and (?:the )?author)?\s*:?$`, 'i');
+const insightsSection = new RegExp(String.raw`^${numberedHeading}(?:biblical\s+)?insights?(?:\s+and\s+cross\s+references?)?\s*:?$`, 'i');
 export const referenceLabel = ({ bookName, chapter, verseNumber, verseEnd }) =>
   `${bookName} ${chapter}:${verseNumber}${verseEnd ? `–${verseEnd}` : ''}`;
 
@@ -66,6 +73,7 @@ export function buildVerseIndex(xml) {
 }
 
 function parseCrossReference(heading, referenceText, isVerse) {
+  heading = heading.replace(new RegExp(`^${singleChapterBook}${space}+(?=\\d+(?![\\d:]))`, 'i'), book => `${book}1:`);
   const match = referencePattern.exec(heading);
   if (!match || canonicalBook(match[1])) return parseExplanationReference(heading);
   // Recover a missing book number only when exactly one edition quotation
@@ -77,6 +85,34 @@ function parseCrossReference(heading, referenceText, isVerse) {
       normalizeWhitespace(isVerse.quotation?.(passage)) === normalizeWhitespace(referenceText));
   if (candidates.length === 1) return candidates[0];
   return parseExplanationReference(heading);
+}
+
+function normalizeQuote(text) {
+  return normalizeWhitespace(text)?.toLowerCase().replace(/["“”]/g, '')
+    .replace(/\s*[–—]\s*/g, '—').replace(/—$/, '');
+}
+
+function expandCrossReference(heading, referenceText, commentary, isVerse) {
+  const [first, ...rest] = heading.split(/,\s*/);
+  const passage = parseCrossReference(first, referenceText, isVerse);
+  const passages = [passage, ...rest.map(part =>
+    parseExplanationReference(`${passage.bookName} ${passage.chapter}:${part}`))];
+  if (!passages.every(isVerse)) throw new Error(`Cross reference does not exist in BSB: ${heading}.`);
+  if (!rest.length) return [{ ...passage, referenceText, commentary }];
+
+  // Store separate passages without including the intervening verses. Split
+  // the supplied quotation only where it matches the cited BSB verses.
+  let remaining = referenceText;
+  return passages.map(part => {
+    const expected = normalizeQuote(isVerse.quotation?.(part));
+    const end = [...remaining.matchAll(/\s+|$/g)].find(match =>
+      expected && normalizeQuote(remaining.slice(0, match.index)) === expected)?.index;
+    if (end === undefined) throw new Error(`Could not split cross-reference quotation: ${heading}.`);
+    const quotation = remaining.slice(0, end);
+    remaining = remaining.slice(end).trimStart();
+    if (part === passages.at(-1) && remaining) throw new Error(`Could not split cross-reference quotation: ${heading}.`);
+    return { ...part, referenceText: quotation, commentary };
+  });
 }
 
 function clean(text) {
@@ -105,23 +141,49 @@ function parseList(text, label) {
 const strongIdList = String.raw`[HG]\d+[a-z]?(?:\s*(?:[/+,;&]|\band\b)\s*[HG]\d+[a-z]?)*`;
 const idThenName = new RegExp(String.raw`^(?:strong['’]s\s+)?(${strongIdList})\s*[-–—]\s*(.+)$`, 'i');
 const surfaceIdName = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})(?:\s+[-–—]\s+|\s*:\s*|\s*,(?!\s*[HG]\d)\s*)(.+)$`, 'i');
-const nameThenId = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(.+?)\s+(?:[-–—]\s+)?\(?strong['’]s\s+(${strongIdList})\)?$`, 'i');
+const nameThenId = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(.+?)\s+(?:[-–—]\s+)?\(?strong['’]s\s+(?:/\s*)?(${strongIdList})\)?$`, 'i');
 const strongsLabel = String.raw`(?:related\s+to\s+|see\s+|cf\.?\s+)?strong['’]s`;
 const strongsReference = String.raw`${strongsLabel}\s+(.+)$`;
 const originalLanguageHeading = new RegExp(String.raw`^(Hebrew|Greek):\s*(.+),\s*${strongsReference}`, 'i');
 const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,\s*${strongsReference}`, 'i');
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
+const surfaceIdParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})\s*\((.+)\):?$`, 'i');
+const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*:\s*(.*))?$`, 'i');
+const surfaceTransliterationId = new RegExp(String.raw`^([^-–—]+?)(?:\s*[-–—]\s*|\s+)\(?${strongsLabel}\s+(${strongIdList})\)?\s*=?\s*$`, 'i');
+const transliterationThenId = new RegExp(String.raw`^([^,]+?)\s+[-–—]\s+${strongsLabel}\s+(${strongIdList})$`, 'i');
 const contextualNote = /^(.+?)\s+[-–—]\s+((?:though\s+)?not represented by a single (?:Hebrew|Greek) word\b.*)$/i;
 const strongId = /\b[HG]\d+[a-z]?\b/i;
 // Exports occasionally keep partial Markdown emphasis around headings, such as
 // "yashab**, Strong's H3427):**". It is formatting, not part of the content.
 const markdownEmphasis = /\*\*|__/g;
 
+function splitSurfaceAndTransliteration(text) {
+  const original = /^(.+?)\s*\((Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*$/i.exec(text);
+  if (original) return [original[1], original[3], `${original[2]}: ${original[4]}`];
+  const labelled = /^(.+?)\s*\(\s*(?:Hebrew|Greek):\s*(.+?)\)?$/i.exec(text);
+  if (labelled) return [labelled[1], labelled[2]];
+  const slash = /^(.+?)\s+\/\s+(\S+)$/.exec(text);
+  if (slash) return [slash[1], slash[2]];
+  const parts = text.trim().split(/\s{2,}/);
+  if (parts.length > 1) return [parts.slice(0, -1).join(' '), parts.at(-1)];
+  const colon = /^(.+?):\s*(.+)$/.exec(text);
+  if (colon) return [colon[1], colon[2]];
+  const index = text.trim().lastIndexOf(' ');
+  if (index > 0) return [text.slice(0, index), text.slice(index + 1)];
+  return [text, ''];
+}
+
 function wordHeading(title) {
-  const name = title.replace(bullet, '').replace(numberedWord, '').replace(markdownEmphasis, '');
-  if (bullet.test(title) || numberedWord.test(title)) {
+  const trimmed = title.trim();
+  const name = trimmed.replace(bullet, '').replace(numberedWord, '').replace(markdownEmphasis, '');
+  if (bullet.test(trimmed) || numberedWord.test(trimmed)) {
     const note = contextualNote.exec(name);
     if (note) return [note[1], null, '', undefined, note[2]];
+  }
+  const originalParenthetical = originalLanguageParenthetical.exec(name);
+  if (originalParenthetical) {
+    const [, surface, , transliteration, ids, inline] = originalParenthetical;
+    return [surface, ids, transliteration.trim(), undefined, inline?.trim()];
   }
   const components = name.split(/(?<=\))\s*(\/|\band\b)\s*/i);
   if (components.length > 1) {
@@ -144,6 +206,12 @@ function wordHeading(title) {
     if (!inline) return [surface, ids, tail];
     const [, transliteration, label, definition] = inline;
     return [surface, ids, transliteration, undefined, `${label}: ${definition}`];
+  }
+  const parenthesizedId = surfaceIdParenthetical.exec(name);
+  if (parenthesizedId) {
+    const [, surface, ids, metadata] = parenthesizedId;
+    const note = /^([^,]+),\s*(.+)$/.exec(metadata);
+    return note ? [surface, ids, note[1].trim(), undefined, note[2].trim()] : [surface, ids, metadata.trim()];
   }
   const parenthesized = /^(.+?)\s*\((.+)\):?$/.exec(name);
   if (parenthesized) {
@@ -174,9 +242,17 @@ function wordHeading(title) {
       if (script) return [surface, null, transliteration.trim(), `${script}: ${original.trim()}`,
         note ? `${note.trim()}\n` : undefined];
     }
+    const plain = transliterationThenId.exec(metadata);
+    if (plain) return [surface.replace(/\s*[-–—]\s*$/, ''), plain[2], plain[1]];
+  }
+  const surfaceTransliteration = surfaceTransliterationId.exec(name);
+  if (surfaceTransliteration) {
+    const [, before, ids] = surfaceTransliteration;
+    const [surface, transliteration, original] = splitSurfaceAndTransliteration(before);
+    return [surface.trim(), ids, transliteration.trim(), original];
   }
   const separated = nameThenId.exec(name);
-  if (separated) return [separated[1], separated[3], separated[2]];
+  if (separated) return [separated[1], separated[3], separated[2].replace(/,$/, '')];
   // Concept-only studies may have a plain heading with no original-language
   // word or Strong's number, for example "* Short / Scant Measure:".
   const concept = /^(.+?):$/.exec(name);
@@ -195,21 +271,27 @@ function parseWordStudies(text) {
       matches.push({ match, heading });
       continue;
     }
-    const bulleted = /^[*•●]\s+\S/.test(line);
-    const numbered = numberedWord.test(line);
+    // A summary note can be bulleted inside the word-study list. It is prose,
+    // not a malformed heading, and stays attached to the preceding word.
+    if (/^[*•●-]\s*(?:word\s+study\s+)?insights?\s*:/i.test(line.trim())) continue;
+    const trimmedLine = line.trim();
+    const bulleted = /^[*•●]\s+\S/.test(trimmedLine);
+    const labelledProse = bulleted && /^[*•●-]\s*[^:]+:\s*\S/.test(trimmedLine);
+    const numbered = numberedWord.test(trimmedLine);
     if (strongId.test(line)) {
-      if (bulleted || numbered || /\((?:Hebrew|Greek):[^()]+\)$/i.test(line)) {
+      if ((bulleted && !labelledProse) || numbered || /\((?:Hebrew|Greek):[^()]+\)$/i.test(line)) {
         throw new Error(`Unrecognized Strong’s heading: ${line}`);
       }
-    } else if (bulleted || (numbered && /\bstrong['’]s\b/i.test(line))) {
+    } else if ((bulleted && !labelledProse) || (numbered && /\bstrong['’]s\b/i.test(line))) {
       throw new Error(`A Strong’s heading is missing its ID: ${line}`);
     }
   }
-  if (!matches.length || text.slice(0, matches[0].match.index).trim()) throw new Error('Expected Strong’s word studies.');
+  const preamble = text.slice(0, matches[0]?.match.index ?? 0).trim();
+  if (!matches.length) throw new Error('Expected Strong’s word studies.');
   return matches.map(({ match, heading: [surface, ids, transliteration, original, inline] }, sortOrder) => {
     const strongsIds = ids === null ? [] : parseStrongsIds(ids);
     const continuation = text.slice(match.index + match[0].length, matches[sortOrder + 1]?.match.index);
-    const body = clean(`${inline ?? ''}${continuation}`);
+    const body = clean(`${sortOrder === 0 && preamble ? `${preamble}\n\n` : ''}${inline ?? ''}${continuation}`);
     if ((ids !== null && !strongsIds.length) || !body) throw new Error(`Incomplete word study: ${surface}.`);
     const label = surface.trim();
     const name = transliteration.trim();
@@ -228,15 +310,15 @@ function parseEntry(reference, lines, isVerse) {
   const headings = [
     ['explanation', explanationSection],
     ['application', /^application(?:\s*:\s*(.*))?$/i],
-    ['learnMore', /^section\s*3\s*[.:\-–—]?\s*learn more$/i],
+    ['learnMore', /^(?:section\s*)?3\s*[.:\-–—]?\s*(?:3\.\s*)?learn more$/i],
     ['introduction', introductionSection],
-    ['background', /^\.?[ \t]*background$/i],
-    ['backgroundAuthor', /^(?:[*•●-]\s*)?(?:author(?:\s*[:;]|$)|autho[:;]r(?=\s|[:;]|$)(?:\s*[:;])?)\s*(.*)$/i],
-    ['backgroundBook', /^(?:[*•●-]\s*)?book(?:\s*[:;]\s*(.*))?$/i],
-    ['backgroundContext', /^(?:[*•●-]\s*)?context(?:\s*[:;]\s*(.*))?$/i],
+    ['background', backgroundSection],
+    ['backgroundAuthor', /^(?:[*•●-]\s*author\s+(?=[^:;\s])|(?:[*•●-]\s*)?(?:author(?:\s*[:;]|$)|autho[:;]r(?=\s|[:;]|$)(?:\s*[:;])?))\s*(.*)$/i],
+    ['backgroundBook', /^(?:[*•●-]\s*book\s+(?=[^:;\s])|(?:[*•●-]\s*)?book(?:\s*[:;]|$))\s*(.*)$/i],
+    ['backgroundContext', /^(?:[*•●-]\s*context\s+(?=[^:;\s])|(?:[*•●-]\s*)?context(?:\s*[:;]|$))\s*(.*)$/i],
     ['words', wordStudySection],
     ['practical', practicalSection],
-    ['insights', /^(?:biblical )?insights and cross references?$/i],
+    ['insights', insightsSection],
     ['themes', /^key themes?$/i],
     ['crossReferences', crossReferenceSection],
     ['finalThoughts', /^\.?[ \t]*final thoughts?$/i],
@@ -259,7 +341,8 @@ function parseEntry(reference, lines, isVerse) {
       if (crossIndex !== -1 && (index === -1 || index > crossIndex)) return null;
     }
     if (index === -1) {
-      missingSections.push(key);
+      // Cross references are enrichment; some source documents omit them.
+      if (key !== 'crossReferences') missingSections.push(key);
       return null;
     }
     previous = index;
@@ -272,7 +355,7 @@ function parseEntry(reference, lines, isVerse) {
   const fields = Object.fromEntries(headings.map(([key, pattern], i) => {
     if (positions[i] === null) return [key, ''];
     const inline = key === 'practical' || key === 'crossReferences' ? undefined : pattern.exec(lines[positions[i]].trim())?.[1];
-    const end = positions[i + 1] === null ? positions[i + 2] : positions[i + 1];
+    const end = positions.slice(i + 1).find(position => position !== null);
     const start = positions[i] + (key === 'words' && implicitWords ? 0 : 1);
     return [key, clean([inline, ...lines.slice(start, end)].join('\n'))];
   }));
@@ -295,17 +378,18 @@ function parseEntry(reference, lines, isVerse) {
   if (positions[11] !== null && (!themes.length || themes.some(t => !t.themeName))) {
     throw new Error('Add at least one key theme.');
   }
-  const inheritedEdition = Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
+  const inheritedEdition = positions[12] !== null && Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
   // An unlabeled cross reference inherits the explicitly declared study edition.
   // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
-  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${referenceCore}(?:${bsbSuffix})?)(?:[ \\t]*\\*{0,2})?(?:[ \\t]*[-–—])?(?:[ \\t]*\\*{0,2})?$`, 'gmi');
-  const crossReferences = labeledItems(fields.crossReferences, crossHeading,
-    ([, heading], body, sortOrder) => {
+  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(${bsbSuffix})?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
+  const crossReferences = positions[12] === null ? [] : labeledItems(fields.crossReferences, crossHeading,
+    ([, heading, edition], body) => {
+      const label = `${heading}${edition ?? ''}`;
       const stripEdition = text => text.replace(/^(?:BSB|Berean Standard Bible):[ \t]*/i, '').trim();
       // The commentary label may itself be a bullet ("* Explanation:") or
       // carry leftover Markdown emphasis ("**Explanation:**").
-      const boundary = /^(?:[*•●-][ \t]*|\d+[.)][ \t]*)?\*{0,2}(?:Insight|Explanation)\s*:\*{0,2}[ \t]*/mi.exec(body);
-      const declaresEdition = inheritedEdition || isExplicitBsbHeading(heading);
+      const boundary = /^(?:(?:[*•●-][ \t]*|\d+[.)][ \t]*)?\*{0,2}(?:Insight|Explanation)\s*:\*{0,2}[ \t]*|(?:[*•●-][ \t]*)?:[ \t]*$)/mi.exec(body);
+      const declaresEdition = inheritedEdition || Boolean(edition);
       let referenceText = '';
       let commentary = body;
       if (boundary) {
@@ -325,17 +409,20 @@ function parseEntry(reference, lines, isVerse) {
         // Some Docs use a complete quotation line followed by a commentary
         // line. A bare colon (occasionally exported as ":n", ":m" or ":.")
         // may mark the commentary in place of "Insight:".
-        const [quote, note, ...extra] = body.split(/\n+/);
-        const passage = parseCrossReference(heading, stripEdition(quote), isVerse);
-        if (!isVerse(passage)) throw new Error(`Cross reference does not exist in BSB: ${heading}.`);
-        const normalizeQuote = text => normalizeWhitespace(text)?.toLowerCase()
-          .replace(/\s*[–—]\s*/g, '—').replace(/—$/, '');
-        const sourceQuote = normalizeQuote(isVerse.quotation?.(passage));
+        const [firstLine] = body.split(/\n+/);
+        const passage = parseCrossReference(heading.split(',')[0], stripEdition(firstLine), isVerse);
+        if (!isVerse(passage)) throw new Error(`Cross reference does not exist in BSB: ${label}.`);
+        const sourceQuote = heading.includes(',') ? undefined : normalizeQuote(isVerse.quotation?.(passage));
         const wrappedQuoteOnly = sourceQuote && normalizeQuote(stripEdition(body)) === sourceQuote;
+        const lines = body.split(/\n+/);
+        const wrappedQuote = lines.slice(0, -1).join('\n');
+        const [quote, note, ...extra] = lines.length > 2 && sourceQuote &&
+          normalizeQuote(stripEdition(wrappedQuote)) === sourceQuote
+          ? [wrappedQuote, lines.at(-1)] : lines;
         // A matching BSB quotation marks a clear boundary even if it ends
-        // without punctuation. Exports vary in capitalization and dash spacing.
+        // without punctuation. Exports can omit quotation marks or vary dash spacing.
         const completeQuote = sourceQuote && normalizeQuote(stripEdition(quote)) === sourceQuote;
-        const insight = note?.replace(/^:(?:[mn.](?=\s))?\s*/i, '').trim();
+        const insight = note?.replace(bullet, '').replace(/^:(?:[mn.](?=\s))?\s*/i, '').trim();
         // An unlabeled insight may start by naming the passage it explains.
         const citation = insight && headingReference.exec(insight);
         const startsWithPassage = citation && canonicalBook(citation[1]) === passage.bookName &&
@@ -348,14 +435,13 @@ function parseEntry(reference, lines, isVerse) {
         const quoteEndsClearly = /[.!?,;:—–][”’"')\]]*$/.test(quote);
         if (!insight || wrappedQuoteOnly || extra.length || (!startsWithPassage && !/^\p{L}/u.test(insight)) ||
             (!completeQuote && !note.startsWith(':') && !quoteEndsClearly)) {
-          throw new Error(`Missing cross-reference insight: ${heading}.`);
+          throw new Error(`Missing cross-reference insight: ${label}.`);
         }
-        return { ...passage, referenceText: stripEdition(quote), commentary: insight, sortOrder };
+        referenceText = stripEdition(quote);
+        commentary = insight;
       }
-      const passage = parseCrossReference(heading, referenceText, isVerse);
-      if (!isVerse(passage)) throw new Error(`Cross reference does not exist in BSB: ${heading}.`);
-      return { ...passage, referenceText, commentary, sortOrder };
-    }, 'BSB cross references');
+      return expandCrossReference(heading, referenceText, commentary, isVerse);
+    }, 'BSB cross references').flat().map((reference, sortOrder) => ({ ...reference, sortOrder }));
   const takeaways = parseList(fields.takeaways, 'takeaways');
   return {
     ...reference, bibleVersion: 'BSB', createOnly: true, sourceVerseText,
@@ -405,7 +491,7 @@ function parseDocumentRange(range, source, headings) {
 export function parseExplanationDocument(text, { isVerse, range, onWarning, skipMissing = false } = {}) {
   if (typeof isVerse !== 'function') throw new Error('BSB verse validation is required.');
   const source = text.replace(/[\u200B\uFEFF]/g, '');
-  const headings = [...source.matchAll(/^[ \t]*section[ \t]*1[ \t]*[.:\-–—]?[ \t]*mention the verse[ \t]*\r?$/gmi)];
+  const headings = [...source.matchAll(/^[ \t]*(?:section[ \t]*1[ \t]*[.:\-–—]?[ \t]*)?mention the verse[ \t]*\r?$/gmi)];
   const selected = range ? parseDocumentRange(range, source, headings) : null;
   if (selected && !isVerse(selected)) throw new Error(`${referenceLabel(selected)} does not exist in BSB.`);
   if (!headings.length) throw new Error('No “Section 1. Mention the Verse” headings found.');

@@ -290,6 +290,7 @@ export const getSessionHistory = async (userId, body) => {
         verseEnd: true,
         currentStage: true,
         completed: true,
+        completedOn: true,
         createdOn: true,
         updatedOn: true,
         ...(includePreview && {

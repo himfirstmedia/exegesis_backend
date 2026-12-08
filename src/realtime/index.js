@@ -10,6 +10,7 @@ import { ADMIN_ROOM, REALTIME_EVENTS, userRoom } from "./events.js";
 import { prisma } from "../config/db.js";
 import { withDbRetry } from "../utils/dbRetry.js";
 import { corsOriginDelegate } from "../config/corsOrigins.js";
+import { readWebSession } from "../middlewares/webSession.js";
 
 let io = null;
 
@@ -21,8 +22,9 @@ let io = null;
 const corsOrigin = corsOriginDelegate;
 
 const authenticateSocket = async (socket) => {
-  const token =
-    socket.handshake?.auth?.token ||
+  const token = socket.handshake?.headers?.["x-exegesis-web"] === "1"
+    ? readWebSession(socket.handshake.headers, socket.handshake.auth?.token)
+    : socket.handshake?.auth?.token ||
     (typeof socket.handshake?.headers?.authorization === "string" &&
     socket.handshake.headers.authorization.startsWith("Bearer ")
       ? socket.handshake.headers.authorization.slice(7)

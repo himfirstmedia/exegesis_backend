@@ -846,7 +846,16 @@ export const getAllDailyVerses = async (data) => {
   const offset = pageNum * pageSize;
 
   const whereClause = {};
-  if (data?.id) whereClause.id = BigInt(data.id);
+  if (data?.id != null) {
+    const { id } = data;
+    const validId = typeof id === "number"
+      ? Number.isSafeInteger(id) && id > 0
+      : typeof id === "string" && /^[1-9]\d{0,18}$/.test(id);
+    if (!validId || BigInt(id) > 9223372036854775807n) {
+      return { status: 400, message: "Invalid daily verse ID" };
+    }
+    whereClause.id = BigInt(id);
+  }
 
   if (startDate || endDate) {
     whereClause.displayDate = {};

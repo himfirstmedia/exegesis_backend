@@ -1,4 +1,7 @@
-import rateLimit from "express-rate-limit";
+import rateLimit, { ipKeyGenerator } from "express-rate-limit";
+import { requestClientIp } from "./webSession.js";
+
+const clientKey = req => ipKeyGenerator(requestClientIp(req));
 
 const rateLimitResponse = {
   returnCode: 429,
@@ -9,6 +12,7 @@ const rateLimitResponse = {
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 10,
+  keyGenerator: clientKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: rateLimitResponse,
@@ -18,6 +22,7 @@ const authLimiter = rateLimit({
 const registerLimiter = rateLimit({
   windowMs: 60 * 60 * 1000,
   max: 20,
+  keyGenerator: clientKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: rateLimitResponse,
@@ -25,6 +30,7 @@ const registerLimiter = rateLimit({
 
 export const bibleSearchLimiter = rateLimit({
   windowMs: 60_000, max: 60, standardHeaders: true, legacyHeaders: false, message: rateLimitResponse,
+  keyGenerator: clientKey,
 });
 
 const readPositiveInt = (name, fallback) => {
@@ -35,6 +41,7 @@ const readPositiveInt = (name, fallback) => {
 const translationLimiter = rateLimit({
   windowMs: readPositiveInt("TRANSLATION_RATE_LIMIT_WINDOW_MS", 60_000),
   max: readPositiveInt("TRANSLATION_RATE_LIMIT_REQUESTS", 60),
+  keyGenerator: clientKey,
   standardHeaders: true,
   legacyHeaders: false,
   message: {
@@ -48,7 +55,7 @@ const translationCharacterLimiter = (req, res, next) => {
   const now = Date.now();
   const windowMs = readPositiveInt("TRANSLATION_RATE_LIMIT_WINDOW_MS", 60_000);
   const limit = readPositiveInt("TRANSLATION_RATE_LIMIT_CHARACTERS", 100_000);
-  const key = req.user?.id ? `user:${req.user.id}` : `ip:${req.ip}`;
+  const key = req.user?.id ? `user:${req.user.id}` : `ip:${clientKey(req)}`;
   // Reader streams compute their source cost on the server, not in a client q.
   const cost = Number.isSafeInteger(req.translationCharacterCost) && req.translationCharacterCost >= 0
     ? req.translationCharacterCost

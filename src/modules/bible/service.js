@@ -1488,7 +1488,7 @@ function writeExplanationCursor(row) {
   })).toString("base64url");
 }
 
-export const getAllVersesExplanation = async (data = {}) => {
+export const getAllVersesExplanation = async (data = {}, { publicList = false } = {}) => {
   const text = (value) => String(value ?? "").trim();
   const chapter = Number(data.chapter);
   const page = parseInt(data.page, 10);
@@ -1503,9 +1503,10 @@ export const getAllVersesExplanation = async (data = {}) => {
     bookName: text(data.bookName),
     chapter: Number.isInteger(chapter) && chapter > 0 ? chapter : null,
     search: text(data.search),
-    creatorName: text(data.creatorName),
+    creatorName: publicList ? "" : text(data.creatorName),
     lang: normalizeLanguage(data.lang || "en"),
-    includeSource: Boolean(data.includeSource),
+    includeSource: !publicList && Boolean(data.includeSource),
+    publicList,
     listPreview: data.listPreview === true,
     cursorPagination,
     cursor,
@@ -1514,7 +1515,7 @@ export const getAllVersesExplanation = async (data = {}) => {
 
 async function loadVerseExplanationPage(options) {
   const {
-    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview, cursorPagination, cursor,
+    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview, cursorPagination, cursor, publicList,
   } = options;
   const offset = cursorPagination ? 0 : (pageNum - 1) * pageSizeNum;
 
@@ -1525,7 +1526,7 @@ async function loadVerseExplanationPage(options) {
   const q = search && String(search).trim();
   if (q || (creatorName && String(creatorName).trim())) {
     // The generic search also matches the names shown on the cards.
-    const searchUserIds = q ? await findUserIdsByDisplayName(q) : [];
+    const searchUserIds = q && !publicList ? await findUserIdsByDisplayName(q) : [];
     const searchOr = [
       ...(q
         ? [
@@ -1598,7 +1599,7 @@ async function loadVerseExplanationPage(options) {
       nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
     }),
   });
-  return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview });
+  return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList });
 }
 
 function compareExplanationRows(a, b) {
@@ -1651,11 +1652,19 @@ async function rankFilteredExplanations(whereClause, offset, pageSizeNum, cursor
   return [explanations, totalCount];
 }
 
-async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview }) {
+async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList }) {
   serialized.explanations = (serialized.explanations || []).map((item) =>
     withLegacyVerseExplanationFields(item),
   );
-  await resolveVerseExplanationCreatorNames(serialized.explanations);
+  if (publicList) {
+    for (const item of serialized.explanations) {
+      for (const field of ["createdBy", "updatedBy", "creatorName", "createdOn", "updatedOn", "studyCreatedOn", "promptIds", "sortOrder"]) {
+        delete item[field];
+      }
+    }
+  } else {
+    await resolveVerseExplanationCreatorNames(serialized.explanations);
+  }
 
   if (listPreview) {
     const previews = await localizeListPreviews(serialized.explanations, lang, 'explanation');

@@ -1,10 +1,16 @@
 import { extractToken, verifyToken, formatApiResponse } from "../utils/helpers.js";
 import { prisma } from "../config/db.js";
 import { withDbRetry, isTransientDbError } from "../utils/dbRetry.js";
+import { readWebSession } from "./webSession.js";
+
+const requestToken = req => req.headers["x-exegesis-web"] === "1"
+  ? readWebSession(req.headers, req.headers["x-web-session"])
+  : extractToken(req.headers.authorization);
 
 export const authenticate = async (req, res, next) => {
+  if (req.headers["x-exegesis-web"] === "1") res.set("Cache-Control", "no-store");
   try {
-    const token = extractToken(req.headers.authorization);
+    const token = requestToken(req);
     if (!token) {
       return res.status(401).json(formatApiResponse({ status: 401, message: "No token provided" }));
     }
@@ -21,7 +27,7 @@ export const authenticate = async (req, res, next) => {
     const userStatus = await withDbRetry(() =>
       prisma.systemUser.findUnique({
         where: { id: decoded.id },
-        select: { status: true, accountStatus: true },
+        select: { status: true, accountStatus: true, userRole: true },
       }),
     );
 
@@ -41,7 +47,7 @@ export const authenticate = async (req, res, next) => {
       }
     }
 
-    req.user = decoded;
+    req.user = { ...decoded, userRole: Number(userStatus.userRole) };
     next();
   } catch (error) {
     // DB unreachable: the token itself was valid, so this is not an auth
@@ -63,7 +69,7 @@ export const authenticate = async (req, res, next) => {
 
 export const optionalAuth = async (req, res, next) => {
   try {
-    const token = extractToken(req.headers.authorization);
+    const token = requestToken(req);
     if (token) {
       const decoded = verifyToken(token);
       if (decoded) {

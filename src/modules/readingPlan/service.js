@@ -342,7 +342,7 @@ export const getUserProgress = async (userId, lang = 'en') => {
 export const getUserPlans = async (userId, lang = 'en') => {
   const userPlans = await prisma.userPlanProgress.findMany({
     where: { userId },
-    include: { readingPlan: true },
+    include: { readingPlan: { include: { dailyAssignments: { select: { dayNumber: true } } } } },
     orderBy: { startDate: "desc" },
   });
 
@@ -358,6 +358,9 @@ export const getUserPlans = async (userId, lang = 'en') => {
       startDate: up.startDate,
       endDate: up.endDate,
       completedDays: completedDays.length,
+      completedDayNumbers: completedDays,
+      availableDayNumbers: up.readingPlan.dailyAssignments.map(({ dayNumber }) => dayNumber),
+      isActive: up.readingPlan.isActive,
       isCompleted: up.isCompleted,
       streak: up.streak,
     };

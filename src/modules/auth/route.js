@@ -2,8 +2,10 @@ import express from "express";
 import * as authController from "./controller.js";
 import { authenticate } from "../../middlewares/auth.middleware.js";
 import { authLimiter, registerLimiter } from "../../middlewares/rateLimiter.middleware.js";
+import { webAuthResponse } from "../../middlewares/webSession.js";
 
 const router = express.Router();
+router.use(webAuthResponse);
 
 router.post("/check-email-availability", authLimiter, authController.checkEmailAvailability);
 router.post("/register", registerLimiter, authController.register);
