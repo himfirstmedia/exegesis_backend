@@ -456,7 +456,7 @@ describe("createCheckoutSession — one subscription per user", () => {
 });
 
 describe("listTiers field-safe translation", () => {
-  test("translates only display fields and preserves tier metadata", async () => {
+  test("never publishes retired tiers from the historical database catalogue", async () => {
     const prisma = getPrisma();
     const translator = require("../../utils/translator.js");
     const tier = {
@@ -476,33 +476,17 @@ describe("listTiers field-safe translation", () => {
     };
     prisma.subscriptionTier.findMany.mockResolvedValue([tier]);
     translator.translateMany.mockResolvedValue([
-      "Sembrador legado",
-      "Para lectores comprometidos",
-      "Estudio avanzado",
-      "Insignia legado",
+      "Lecture gratuite", "Lecture biblique", "Verset quotidien", "Outils de base", "Lecture biblique et outils",
     ]);
 
     const res = makeRes();
-    await listTiers({ body: { lang: "es" } }, res);
+    await listTiers({ body: { lang: "fr" } }, res);
 
-    expect(translator.normalizeLanguage).toHaveBeenCalledWith("es");
-    expect(translator.translateMany).toHaveBeenCalledWith(
-      [
-        "Legacy Sower",
-        "For committed readers",
-        "Advanced study",
-        "Legacy badge",
-      ],
-      "es",
-    );
-    expect(res.body.returnData.tiers[0]).toEqual({
-      ...tier,
-      checkoutAvailable: false,
-      source: 'database',
-      name: "Sembrador legado",
-      description: "Para lectores comprometidos",
-      features: ["Estudio avanzado", "Insignia legado"],
-    });
+    expect(translator.normalizeLanguage).toHaveBeenCalledWith("fr");
+    expect(res.body.returnData.tiers).toHaveLength(1);
+    expect(res.body.returnData.tiers[0].id).toBe("free");
+    expect(res.body.returnData.tiers.some(item => /legacy|covenant/i.test(item.id + item.name))).toBe(false);
+    expect(translator.translateMany).toHaveBeenCalledWith(expect.not.arrayContaining(["Legacy Sower"]), "fr");
   });
 
   test("defaults language to English and leaves fallback fields unchanged", async () => {
@@ -523,14 +507,14 @@ describe("listTiers field-safe translation", () => {
         price: 0,
         currency: "usd",
         interval: "none",
-        features: ["Bible reading", "Daily verse", "Basic tools", "Exegesis Lab and Legacy Ledger"],
+        features: ["Bible reading", "Daily verse", "Basic tools"],
         isActive: true,
         sortOrder: 0,
       }),
     );
   });
 
-  test("returns original tier fields when translation fails", async () => {
+  test("returns only the free fallback when translation fails and retired tiers are excluded", async () => {
     const prisma = getPrisma();
     const translator = require("../../utils/translator.js");
     const tier = {
@@ -553,6 +537,11 @@ describe("listTiers field-safe translation", () => {
     const res = makeRes();
     await listTiers({ body: { lang: "fr" } }, res);
 
-    expect(res.body.returnData.tiers).toEqual([{ ...tier, checkoutAvailable: false, source: 'database' }]);
+    expect(res.body.returnData.tiers).toEqual([
+      expect.objectContaining({
+        id: "free", name: "Free", price: 0, currency: "usd", interval: "none",
+        isActive: true, sortOrder: 0, checkoutAvailable: false, source: "fallback",
+      }),
+    ]);
   });
 });

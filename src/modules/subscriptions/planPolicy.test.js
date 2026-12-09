@@ -18,11 +18,12 @@ test('the owner occupies a seat and only verified add-on quantities increase the
     else process.env.STRIPE_FAMILY_EXTRA_MEMBER_PRICE_ID = old;
   }
 });
-test('publishes only free and exact USD monthly offers', () => {
+test('publishes only free; retired historical offers are never publishable', () => {
   expect(MONTHLY_PLAN_CENTS).toEqual({ legacy_sower: 333, covenant_sower: 777 });
   expect(isPublishedPlan({ id: 'free', price: 0 })).toBe(true);
   const tier = { id: 'covenant_sower_monthly', price: 7.77, currency: 'usd', interval: 'month' };
-  expect(isPublishedPlan(tier)).toBe(true);
+  expect(isPublishedPlan(tier)).toBe(false);
+  expect(isPublishedPlan({ ...tier, id: 'legacy_sower_monthly', price: 3.33 })).toBe(false);
   expect(isPublishedPlan({ ...tier, price: 7.78 })).toBe(false);
   expect(isPublishedPlan({ ...tier, interval: 'year' })).toBe(false);
   expect(isPublishedPlan({ ...tier, isActive: false })).toBe(false);

@@ -2,7 +2,15 @@ import { prisma } from "../config/db.js";
 import { isRetiredSowerTier, STUDY_TIER_ORDER } from "../modules/subscriptions/planPolicy.js";
 import { getSeatEntitlement } from "../modules/subscriptions/seats.js";
 
-const TIER_ORDER = { free: 0, legacy_sower: 1, legacy_sower_monthly: 1, covenant_sower: 2, covenant_sower_monthly: 2, ...STUDY_TIER_ORDER };
+const TIER_ORDER = {
+  free: 0,
+  // Retired plan ids remain here only as an internal minimum-tier alias for
+  // existing guarded routes. Retired users are normalized to free above, so
+  // they still never pass this threshold.
+  legacy_sower: 1,
+  individual: 2, family: 2, group: 2,
+  ...STUDY_TIER_ORDER,
+};
 const currentAccess = async (id, minimumTier) => {
   const user = await prisma.systemUser.findUnique({
     where: { id }, select: { subscriptionTier: true, accessExpiresAt: true },

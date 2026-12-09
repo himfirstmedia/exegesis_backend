@@ -504,7 +504,7 @@ const FALLBACK_TIERS = [
     price: 0,
     currency: "usd",
     interval: "none",
-    features: ["Bible reading", "Daily verse", "Basic tools", "Exegesis Lab and Legacy Ledger"],
+    features: ["Bible reading", "Daily verse", "Basic tools"],
     isActive: true,
     sortOrder: 0,
   },
@@ -543,6 +543,7 @@ async function buildMonthlyTiers() {
   const tiers = [FALLBACK_TIERS[0]];
   for (const [baseId, cents] of Object.entries(MONTHLY_PLAN_CENTS)) {
     const id = `${baseId}_monthly`;
+    if (isRetiredSowerTier(baseId)) continue;
     const stored = await prisma.subscriptionTier.findUnique({ where: { id } });
     if (stored?.isActive === false) continue;
     const priceId = stored?.stripePriceId || process.env[MONTHLY_PRICE_ENV[baseId]];
@@ -633,17 +634,34 @@ export const listTiers = async (req, res) => {
   const lang = normalizeLanguage(req.body?.lang ?? "en");
 
   try {
-    // 1. Try Stripe first — real-time prices from the source of truth
-    const fromStripe = await buildMonthlyTiers();
-    if (fromStripe.length > 0) {
-      const tiers = await translateTierFields(fromStripe, lang);
-      return res.json(
-        formatApiResponse({
-          status: 200,
-          message: "Tiers retrieved",
-          data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: false, source: 'stripe' })) },
-        }),
-      );
+    // The historical Legacy/Covenant Stripe prices may remain active for
+    // billing-history reconciliation, but they are not a publishable catalogue.
+    // Expose only Free Reader and the verified Individual/Family/Group plans.
+    const studyPlanTiers = await Promise.all(Object.entries(STUDY_PLANS).map(async ([id, plan]) => {
+      const prices = await verifiedStudyPrices(id).catch(() => null);
+      if (!prices) return [];
+      const name = id[0].toUpperCase() + id.slice(1);
+      const common = {
+        currency: 'usd', interval: 'month', isActive: true,
+        sortOrder: id === 'individual' ? 1 : id === 'family' ? 2 : 3,
+        checkoutAvailable: false, source: 'stripe',
+      };
+      return [{
+        ...common, id: `${id}_monthly`, name, description: '', price: plan.price / 100,
+        features: ['Bible Reading', 'Verse Explanations and Word Studies', 'Bible Reading Plans', 'Daily Verses and Devotionals', 'Journaling and Reflection'],
+        stripePriceId: prices.base.id,
+        stripeProductId: typeof prices.base.product === 'object' ? prices.base.product.id : prices.base.product,
+      }];
+    }));
+    const publishedStudyTiers = studyPlanTiers.flat();
+    if (publishedStudyTiers.length > 0) {
+      const free = FALLBACK_TIERS.find(tier => tier.id === 'free');
+      const tiers = await translateTierFields([free, ...publishedStudyTiers], lang);
+      return res.json(formatApiResponse({
+        status: 200,
+        message: 'Tiers retrieved',
+        data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: false, source: tier.id === 'free' ? 'fallback' : 'stripe' })) },
+      }));
     }
 
     // 2. Fallback to DB
@@ -662,7 +680,7 @@ export const listTiers = async (req, res) => {
       );
     }
 
-    // 3. Last resort — hardcoded defaults so the app never breaks
+    // 3. Last resort — historical fallbacks are intentionally not published.
     tiers = await translateTierFields(FALLBACK_TIERS.filter(isPublishedPlan), lang);
     return res.json(
       formatApiResponse({
@@ -673,7 +691,7 @@ export const listTiers = async (req, res) => {
     );
   } catch (error) {
     console.error("[SubscriptionController] listTiers error:", error);
-    const tiers = await translateTierFields(FALLBACK_TIERS, lang);
+    const tiers = await translateTierFields(FALLBACK_TIERS.filter(isPublishedPlan), lang);
     return res.json(
       formatApiResponse({
         status: 200,

@@ -82,7 +82,7 @@ test('notifies a verified invitee by socket, mobile push, and email', async () =
 
   expect(emitToUser).toHaveBeenCalledWith('member', REALTIME_EVENTS.notificationNew, expect.objectContaining({
     title: 'Plan Owner invited you to the Family plan',
-    data: expect.objectContaining({ screen: 'Sower', invite: 'seat-1' }),
+    data: expect.objectContaining({ screen: 'Sower', invite: 'seat-1', link: '/sower?invite=seat-1' }),
   }));
   const socketPayload = emitToUser.mock.calls[0][2];
   expect(sendToUsers).toHaveBeenCalledWith(['member'], {
@@ -90,7 +90,7 @@ test('notifies a verified invitee by socket, mobile push, and email', async () =
   });
   expect(emailTemplates.planInvitation).toHaveBeenCalledWith(expect.objectContaining({
     ownerName: 'Plan Owner', planName: 'Family',
-    inviteUrl: expect.stringContaining('/plans?invite=seat-1'),
+    inviteUrl: expect.stringContaining('/sower?invite=seat-1'),
   }));
   expect(prisma.message.create).toHaveBeenCalledWith({
     data: expect.objectContaining({

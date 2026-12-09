@@ -75,7 +75,7 @@ export async function listSeats(req, res, next) {
 
 const ownerName = owner => `${owner.firstName} ${owner.lastName}`.trim();
 
-const planName = tier => String(tier).startsWith('group') ? 'Group' : 'Family';
+const planName = tier => ({ individual: 'Individual', family: 'Family', group: 'Group' }[String(tier).replace(/_monthly$/, '').replace(/_sower$/, '')] || 'Bible Study');
 const appUrl = () => (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'https://app.exegesisproject.org')
   .replace(/\/+$/, '');
 
@@ -84,7 +84,7 @@ const appUrl = () => (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'htt
 export async function notifyPlanInvitation({ email, inviteId, owner }) {
   const ownerLabel = ownerName(owner) || owner.username || 'A plan owner';
   const planLabel = planName(owner.subscriptionTier);
-  const inviteUrl = `${appUrl()}/plans?invite=${encodeURIComponent(inviteId)}`;
+  const inviteUrl = `${appUrl()}/sower?invite=${encodeURIComponent(inviteId)}`;
   const notifyExistingUser = async () => {
     const invitee = await prisma.systemUser.findUnique({
       where: { email }, select: { id: true, emailVerified: true, accountStatus: true },
@@ -99,7 +99,7 @@ export async function notifyPlanInvitation({ email, inviteId, owner }) {
           screen: 'Sower',
           invite: inviteId,
           deepLink: `exegesis://sower?invite=${inviteId}`,
-          link: `/plans?invite=${inviteId}`,
+          link: `/sower?invite=${encodeURIComponent(inviteId)}`,
         },
       };
       // Always send to mobile tokens: a connected browser or another device
