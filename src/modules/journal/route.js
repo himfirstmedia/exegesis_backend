@@ -1,17 +1,17 @@
 import express from "express";
 import * as journalController from "./controller.js";
 import { authenticate, requireAdmin } from "../../middlewares/auth.middleware.js";
-import { requireTier } from "../../middlewares/gating.middleware.js";
+import { checkTier, requireTier } from "../../middlewares/gating.middleware.js";
 
 const router = express.Router();
 
 const authAndTier = [authenticate, requireTier('legacy_sower')];
 
 // The Ledger and Journal use the same entry store and ownership checks.
-router.post("/create", authenticate, journalController.createJournalEntry);
-router.post("/update", authenticate, journalController.updateJournalEntry);
+router.post("/create", ...authAndTier, journalController.createJournalEntry);
+router.post("/update", ...authAndTier, journalController.updateJournalEntry);
 router.post("/delete", authenticate, journalController.deleteJournalEntry);
-router.post("/get", authenticate, journalController.getJournalEntry);
+router.post("/get", authenticate, checkTier("legacy_sower"), journalController.getJournalEntry);
 router.post("/get-all", ...authAndTier, journalController.getAllJournalEntries);
 router.post("/get-by-verse", ...authAndTier, journalController.getJournalEntriesByVerse);
 router.post("/toggle-favorite", authenticate, journalController.toggleFavorite);

@@ -1,9 +1,14 @@
 import Stripe from "stripe";
 import { prisma } from "../../config/db.js";
+import { isOriginAllowed } from "../../config/corsOrigins.js";
 import { formatApiResponse } from "../../utils/helpers.js";
 import { normalizeLanguage, translateMany } from "../../utils/translator.js";
-import { MONTHLY_PLAN_CENTS, isPublishedPlan } from './planPolicy.js';
+import {
+  MAX_EXTRA_MEMBERS, MONTHLY_PLAN_CENTS, STUDY_PLANS, STUDY_TIER_ORDER, basePriceKey, extraPriceId,
+  billingPlanItem, isPublishedPlan, isRetiredSowerTier, matchesStudyPrice, studyPlan, studySeatLimit,
+} from './planPolicy.js';
 import { verifiedMonthlyPrice } from './monthlyPrice.js';
+import { getSeatEntitlement } from './seats.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 10000 });
 const FRONTEND_URL =
@@ -18,6 +23,14 @@ const isWebRequest = (req) => {
   return origin.startsWith("http://") || origin.startsWith("https://");
 };
 
+const browserReturnOrigin = (req) => {
+  if (process.env.NODE_ENV === "development") {
+    const origin = req.headers?.origin;
+    if (typeof origin === "string" && /^http:\/\/localhost:\d+$/.test(origin) && isOriginAllowed(origin)) return origin;
+  }
+  return FRONTEND_URL;
+};
+
 // Join a base with a path without duplicating slashes. Stripe rejects URLs
 // such as "exegesis:///sower" (triple slash) with a url_invalid error, so the
 // path's leading slashes must be stripped before appending to the base. A base
@@ -30,12 +43,12 @@ const joinUrl = (base, path) => {
 
 const redirectUrl = (req, path, status) => {
   const separator = path.includes("?") ? "&" : "?";
-  const base = isWebRequest(req) ? joinUrl(FRONTEND_URL, path) : joinUrl(APP_SCHEME, path);
+  const base = isWebRequest(req) ? joinUrl(browserReturnOrigin(req), path) : joinUrl(APP_SCHEME, path);
   return `${base}${separator}subscription=${status}`;
 };
 
 const returnUrl = (req, path) =>
-  isWebRequest(req) ? joinUrl(FRONTEND_URL, path) : joinUrl(APP_SCHEME, path);
+  isWebRequest(req) ? joinUrl(browserReturnOrigin(req), path) : joinUrl(APP_SCHEME, path);
 
 // ─── Tier ordering ────────────────────────────────────────────────────────────
 
@@ -45,6 +58,7 @@ const TIER_ORDER = {
   legacy_sower: 1,
   covenant_sower_monthly: 2,
   covenant_sower: 2,
+  ...STUDY_TIER_ORDER,
 };
 
 const BASE_TIER = (tierId) => tierId.replace(/_monthly$/, "");
@@ -52,7 +66,7 @@ const BASE_TIER = (tierId) => tierId.replace(/_monthly$/, "");
 const getSubscriptionPeriodEnd = (subscription) => {
   const periodEnd =
     subscription.current_period_end ??
-    subscription.items?.data?.[0]?.current_period_end;
+    billingPlanItem(subscription)?.current_period_end;
   return periodEnd != null && isFinite(periodEnd)
     ? new Date(periodEnd * 1000)
     : null;
@@ -68,6 +82,7 @@ const subscriptionCustomerId = subscription =>
 const MONTHLY_PRICE_ENV = {
   legacy_sower: "STRIPE_LEGACY_SOWER_MONTHLY_PRICE_ID",
   covenant_sower: "STRIPE_COVENANT_SOWER_MONTHLY_PRICE_ID",
+  ...Object.fromEntries(Object.keys(STUDY_PLANS).map(tier => [tier, basePriceKey(tier)])),
 };
 
 const YEARLY_PRICE_ENV = {
@@ -91,6 +106,81 @@ const getPriceId = async (tier, interval) => {
   const envKey =
     interval === "month" ? MONTHLY_PRICE_ENV[tier] : YEARLY_PRICE_ENV[tier];
   return envKey ? process.env[envKey] : null;
+};
+
+async function verifiedStudyPrices(tier) {
+  const plan = studyPlan(tier);
+  const baseId = await getPriceId(tier, 'month');
+  const extraId = plan.extraPrice && extraPriceId(tier);
+  if (!baseId || (plan.extraPrice && !extraId)) return null;
+  const [base, extra] = await Promise.all([
+    stripe.prices.retrieve(baseId, { expand: ['product'] }),
+    extraId ? stripe.prices.retrieve(extraId, { expand: ['product'] }) : null,
+  ]);
+  const activeProduct = price => price?.product?.active === true && !price.product.deleted;
+  if (!matchesStudyPrice(base, plan.price) || !activeProduct(base) ||
+      (extraId && (!matchesStudyPrice(extra, plan.extraPrice) || !activeProduct(extra)))) return null;
+  return { base, extra };
+}
+
+export const listStudyPlans = async (_req, res) => {
+  const plans = await Promise.all(Object.entries(STUDY_PLANS).map(async ([id, plan]) => {
+    const prices = await verifiedStudyPrices(id).catch(() => null);
+    return { id, ...plan, checkoutAvailable: !!prices };
+  }));
+  return res.json(formatApiResponse({ status: 200, data: { plans, maxExtraMembers: MAX_EXTRA_MEMBERS } }));
+};
+
+export const changeAdditionalMembers = async (req, res, next) => {
+  const { extraMembers } = req.body ?? {};
+  if (!Number.isInteger(extraMembers) || extraMembers < 0 || extraMembers > MAX_EXTRA_MEMBERS) {
+    return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid additional member count' }));
+  }
+  try {
+    const result = await prisma.$transaction(async tx => {
+      const id = req.user.id;
+      await tx.$queryRaw`SELECT id FROM system_users WHERE id = ${id} FOR UPDATE`;
+      const owner = await tx.systemUser.findUnique({ where: { id } });
+      const tier = owner && BASE_TIER(owner.subscriptionTier);
+      const plan = studyPlan(tier);
+      if (!plan?.extraPrice || owner.accountStatus !== 'active' || !owner.stripeSubscriptionId) {
+        return { status: 403, message: 'Only the Family or Group plan owner can change additional members' };
+      }
+      const limit = plan.includedMembers + extraMembers;
+      if (await tx.subscriptionSeat.count({ where: { ownerId: id, subscriptionId: owner.stripeSubscriptionId } }) >= limit) {
+        return { status: 409, message: 'Remove members or pending invitations before reducing the seat count' };
+      }
+      const prices = await verifiedStudyPrices(tier);
+      if (!prices) return { status: 409, message: 'Plan pricing is being updated. Please try again later.' };
+      const subscription = await stripe.subscriptions.retrieve(owner.stripeSubscriptionId);
+      if (!ACCESS_STATUSES.has(subscription.status) || !belongsToUser(subscription, id) ||
+          subscriptionCustomerId(subscription) !== owner.stripeCustomerId ||
+          billingPlanItem(subscription)?.price?.id !== prices.base.id) {
+        return { status: 409, message: 'Manage the existing subscription in the billing portal' };
+      }
+      if (subscription.pending_update) return { status: 409, message: 'A billing change is awaiting payment' };
+      const extra = subscription.items.data.find(item => item.price.id === prices.extra.id);
+      const previous = extra?.quantity ?? 0;
+      if (extraMembers === previous) return { status: 200, data: { limit } };
+      const updated = await stripe.subscriptions.update(subscription.id, {
+        items: extra ? [{ id: extra.id, ...(extraMembers ? { quantity: extraMembers } : { deleted: true }) }]
+          : [{ price: prices.extra.id, quantity: extraMembers }],
+        proration_behavior: extraMembers > previous ? 'always_invoice' : 'create_prorations',
+        payment_behavior: 'pending_if_incomplete',
+        expand: ['latest_invoice'],
+      });
+      if (updated.pending_update) {
+        const url = updated.latest_invoice?.hosted_invoice_url;
+        return { status: 409, message: 'Complete payment to activate the additional seats', data: { url } };
+      }
+      const seatLimit = studySeatLimit(tier, updated);
+      await tx.systemUser.update({ where: { id }, data: { subscriptionSeatLimit: seatLimit } });
+      return { status: 200, data: { limit: seatLimit } };
+    }, { timeout: 30000 });
+    return res.status(result.status).json(formatApiResponse(result));
+  } catch (error) {
+    next(error);
+  }
 };
 
 // ─── Get or create Stripe customer (dedup) ────────────────────────────────────
@@ -128,7 +218,7 @@ const getOrCreateStripeCustomer = async (user) => {
     email: user.email,
     name: `${user.firstName} ${user.lastName}`.trim(),
     metadata: { userId: user.id },
-  });
+  }, { idempotencyKey: `exegesis_customer_${user.id}_${user.stripeCustomerId ?? 'new'}` });
   await prisma.systemUser.update({
     where: { id: user.id },
     data: { stripeCustomerId: customer.id },
@@ -152,20 +242,25 @@ const getActiveStripeSubscription = async (customerId, userId) => {
 
 export const createCheckoutSession = async (req, res) => {
   try {
-    const { tier, interval } = req.body;
+    const { tier, interval, extraMembers = 0, returnTo } = req.body;
     const userId = req.user.id;
     if (interval !== undefined && interval !== 'month') {
       return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid billing interval' }));
     }
     const billingInterval = 'month';
 
-    if (!tier || !["legacy_sower", "covenant_sower"].includes(tier)) {
+    if (typeof tier !== 'string' || (!Object.hasOwn(MONTHLY_PLAN_CENTS, tier) && !studyPlan(tier))) {
       return res.status(400).json(
         formatApiResponse({
           status: 400,
-          message: "Invalid tier. Must be 'legacy_sower' or 'covenant_sower'",
+          message: "Invalid subscription plan",
         }),
       );
+    }
+    const plan = studyPlan(tier);
+    if (!Number.isInteger(extraMembers) || extraMembers < 0 || extraMembers > MAX_EXTRA_MEMBERS ||
+        (extraMembers > 0 && !plan?.extraPrice)) {
+      return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid additional member count' }));
     }
 
     const user = await prisma.systemUser.findUnique({ where: { id: userId } });
@@ -175,7 +270,11 @@ export const createCheckoutSession = async (req, res) => {
         .json(formatApiResponse({ status: 404, message: "User not found" }));
     }
 
-    let priceId = await getPriceId(tier, billingInterval);
+    const studyPrices = plan ? await verifiedStudyPrices(tier).catch(() => null) : null;
+    if (plan && !studyPrices) {
+      return res.status(409).json(formatApiResponse({ status: 409, message: 'Plan pricing is being updated. Please try again later.' }));
+    }
+    let priceId = studyPrices?.base.id ?? await getPriceId(tier, billingInterval);
     if (!priceId) {
       return res.status(500).json(
         formatApiResponse({
@@ -186,7 +285,7 @@ export const createCheckoutSession = async (req, res) => {
     }
 
     // Never charge a rounded/different price from the advertised monthly plan.
-    const checkoutPrice = await verifiedMonthlyPrice(stripe, tier, priceId);
+    const checkoutPrice = studyPrices?.base ?? await verifiedMonthlyPrice(stripe, tier, priceId);
     if (!checkoutPrice) {
       return res.status(409).json(formatApiResponse({ status: 409, message: 'Plan pricing is being updated. Please try again later.' }));
     }
@@ -222,7 +321,7 @@ export const createCheckoutSession = async (req, res) => {
           data: { reason: "billing_action_required" },
         }));
       }
-      const currentItem = currentSubscription.items?.data?.[0];
+      const currentItem = billingPlanItem(currentSubscription);
       if (!currentItem?.id) {
         return res.status(409).json(
           formatApiResponse({
@@ -242,6 +341,7 @@ export const createCheckoutSession = async (req, res) => {
               stripeCustomerId: customerId,
               stripeSubscriptionId: currentSubscription.id,
               accessExpiresAt: periodEnd,
+              ...(plan && { subscriptionSeatLimit: studySeatLimit(tier, currentSubscription) }),
             },
           });
         }
@@ -255,7 +355,7 @@ export const createCheckoutSession = async (req, res) => {
       }
 
       const currentTier = await resolveTierFromPriceId(currentItem.price?.id, currentItem.price?.recurring?.interval);
-      if (!currentTier || TIER_ORDER[tier] < TIER_ORDER[currentTier]) {
+      if (!currentTier || plan || studyPlan(BASE_TIER(currentTier)) || TIER_ORDER[tier] < TIER_ORDER[currentTier]) {
         return res.status(409).json(formatApiResponse({
           status: 409,
           message: "Please change your current subscription through the billing portal.",
@@ -293,19 +393,46 @@ export const createCheckoutSession = async (req, res) => {
     }
 
     // ── New subscription: create a Checkout session tied to the customer ─
-    const session = await stripe.checkout.sessions.create({
+    const checkoutPath = plan && isWebRequest(req) && returnTo !== "/sower" ? "/plans" : "/sower";
+    const sessionParams = {
       mode: "subscription",
+      ...(plan && { payment_method_types: ['card'] }),
       customer: customerId, // ← reuse existing customer, no duplicate
-      line_items: [{ price: priceId, quantity: 1 }],
+      line_items: [
+        { price: priceId, quantity: 1 },
+        ...(extraMembers ? [{ price: studyPrices.extra.id, quantity: extraMembers }] : []),
+      ],
       client_reference_id: userId,
-      metadata: { userId, tier, interval: billingInterval },
-      success_url: redirectUrl(req, "/sower", "success"),
-      cancel_url: redirectUrl(req, "/sower", "cancelled"),
+      metadata: { userId, tier, interval: billingInterval, ...(plan && { extraMembers: String(extraMembers) }) },
+      success_url: redirectUrl(req, checkoutPath, "success"),
+      cancel_url: redirectUrl(req, checkoutPath, "cancelled"),
       allow_promotion_codes: true,
       subscription_data: {
         metadata: { userId, tier, interval: billingInterval },
       },
-    });
+    };
+    const session = plan ? await prisma.$transaction(async tx => {
+      // Serialize open Checkout sessions for this account across API replicas.
+      await tx.$queryRaw`SELECT id FROM system_users WHERE id = ${userId} FOR UPDATE`;
+      if (await getActiveStripeSubscription(customerId, userId)) return null;
+      const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 100 });
+      const matching = open.data.find(item => item.metadata?.userId === userId &&
+        item.metadata.tier === tier && item.metadata.extraMembers === String(extraMembers) &&
+        item.success_url === sessionParams.success_url && item.cancel_url === sessionParams.cancel_url);
+      if (matching?.url) return matching;
+      for (const item of open.data) {
+        if (item.metadata?.userId === userId && (studyPlan(item.metadata.tier) || isRetiredSowerTier(item.metadata.tier))) {
+          await stripe.checkout.sessions.expire(item.id);
+        }
+      }
+      return stripe.checkout.sessions.create(sessionParams);
+    }, { timeout: 30000 }) : await stripe.checkout.sessions.create(sessionParams);
+    if (!session?.url) {
+      return res.status(409).json(formatApiResponse({
+        status: 409, message: 'Please manage the existing subscription in the billing portal.',
+        data: { reason: 'billing_action_required' },
+      }));
+    }
 
     return res.json(
       formatApiResponse({
@@ -347,7 +474,7 @@ export const createPortalSession = async (req, res) => {
 
     const session = await stripe.billingPortal.sessions.create({
       customer: user.stripeCustomerId,
-      return_url: returnUrl(req, "/sower"),
+      return_url: returnUrl(req, isWebRequest(req) ? "/plans" : "/sower"),
     });
 
     return res.json(
@@ -514,7 +641,7 @@ export const listTiers = async (req, res) => {
         formatApiResponse({
           status: 200,
           message: "Tiers retrieved",
-           data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: tier.id !== 'free', source: 'stripe' })) },
+          data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: false, source: 'stripe' })) },
         }),
       );
     }
@@ -523,14 +650,14 @@ export const listTiers = async (req, res) => {
     let tiers = await prisma.subscriptionTier.findMany({
       orderBy: { sortOrder: "asc" },
     });
-    tiers = (tiers || []).filter(isPublishedPlan);
+    tiers = (tiers || []).filter(tier => !studyPlan(BASE_TIER(tier.id)) && isPublishedPlan(tier));
     if (tiers && tiers.length > 0) {
       tiers = await translateTierFields(tiers, lang);
       return res.json(
         formatApiResponse({
           status: 200,
           message: "Tiers retrieved",
-           data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: tier.isActive !== false && Boolean(tier.stripePriceId || process.env[(tier.interval === 'month' ? MONTHLY_PRICE_ENV : YEARLY_PRICE_ENV)[BASE_TIER(tier.id)]]), source: 'database' })) },
+          data: { tiers: tiers.map(tier => ({ ...tier, checkoutAvailable: false, source: 'database' })) },
         }),
       );
     }
@@ -569,6 +696,8 @@ const resolveTierFromPriceId = async (priceId, interval) => {
 
   // Historical yearly subscriptions still need status reconciliation even
   // though those prices are no longer available for new purchases.
+  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => process.env[basePriceKey(id)] === priceId);
+  if (configuredStudyTier && interval === 'month') return `${configuredStudyTier}_monthly`;
   for (const tierId of Object.keys(MONTHLY_PLAN_CENTS)) {
     if (process.env[YEARLY_PRICE_ENV[tierId]] === priceId) return tierId;
     if (process.env[MONTHLY_PRICE_ENV[tierId]] === priceId) return `${tierId}_monthly`;
@@ -606,14 +735,15 @@ async function findCustomerEntitlement(customerId, userId, excludedSubscriptionI
     if (subscription.id === excludedSubscriptionId || !belongsToUser(subscription, userId)) continue;
     const periodEnd = getSubscriptionPeriodEnd(subscription);
     if (!periodEnd || periodEnd <= new Date()) continue;
-    const price = subscription.items?.data?.[0]?.price;
+    const price = billingPlanItem(subscription)?.price;
     const tier = await resolveTierFromPriceId(price?.id, price?.recurring?.interval);
-    if (tier && (!best || TIER_ORDER[tier] > TIER_ORDER[best.subscriptionTier])) {
+    if (tier && !isRetiredSowerTier(tier) && (!best || TIER_ORDER[tier] > TIER_ORDER[best.subscriptionTier])) {
       best = {
         subscriptionTier: tier,
         stripeCustomerId: customerId,
         stripeSubscriptionId: subscription.id,
         accessExpiresAt: periodEnd,
+        ...(studyPlan(BASE_TIER(tier)) && { subscriptionSeatLimit: studySeatLimit(BASE_TIER(tier), subscription) }),
       };
     }
   }
@@ -656,6 +786,7 @@ export const getSubscriptionStatus = async (req, res) => {
         stripeSubscriptionId: true,
         legacySowerSlot: true,
         accountStatus: true,
+        subscriptionSeatLimit: true,
       },
     });
 
@@ -667,6 +798,9 @@ export const getSubscriptionStatus = async (req, res) => {
 
     // Recover missed webhooks using the linked customer first. Billing email
     // can differ from the reader's sign-in email.
+    if (isRetiredSowerTier(user.subscriptionTier)) {
+      user = { ...user, subscriptionTier: "free", accessExpiresAt: null };
+    }
     let recovered = false;
     if (
       user.accountStatus !== "deleted" &&
@@ -708,18 +842,27 @@ export const getSubscriptionStatus = async (req, res) => {
         const customer = subscription && subscriptionCustomerId(subscription);
         if (subscription && ACCESS_STATUSES.has(subscription.status) && belongsToUser(subscription, req.user.id) &&
             (!customer || !user.stripeCustomerId || customer === user.stripeCustomerId)) {
-          const price = subscription.items?.data?.[0]?.price;
+          const price = billingPlanItem(subscription)?.price;
           const tier = await resolveTierFromPriceId(price?.id, price?.recurring?.interval);
           const periodEnd = getSubscriptionPeriodEnd(subscription);
-          if (tier && periodEnd && (tier !== user.subscriptionTier || periodEnd.getTime() !== Number(user.accessExpiresAt))) {
+          if (isRetiredSowerTier(tier)) {
+            changes = { subscriptionTier: "free", accessExpiresAt: null, subscriptionSeatLimit: 0 };
+          } else if (tier && periodEnd && (tier !== user.subscriptionTier || periodEnd.getTime() !== Number(user.accessExpiresAt))) {
             changes = { subscriptionTier: tier, accessExpiresAt: periodEnd };
+          }
+          if (tier && studyPlan(BASE_TIER(tier))) {
+            const seatLimit = studySeatLimit(BASE_TIER(tier), subscription);
+            if (seatLimit !== user.subscriptionSeatLimit) changes = { ...changes, subscriptionSeatLimit: seatLimit };
           }
         } else {
           // A renewal can have a new subscription ID even when its webhook was missed.
           const replacement = user.stripeCustomerId
             ? await findCustomerEntitlement(user.stripeCustomerId, req.user.id, user.stripeSubscriptionId)
             : null;
-          changes = replacement ?? { subscriptionTier: "free", stripeSubscriptionId: null, accessExpiresAt: null };
+          changes = replacement ?? {
+            subscriptionTier: "free", stripeSubscriptionId: null, accessExpiresAt: null,
+            ...(studyPlan(BASE_TIER(user.subscriptionTier)) && { subscriptionSeatLimit: 0 }),
+          };
         }
         if (changes) {
           await prisma.systemUser.update({ where: { id: req.user.id }, data: changes });
@@ -742,11 +885,13 @@ export const getSubscriptionStatus = async (req, res) => {
       /* non-fatal */
     }
 
+    const membership = user.accountStatus === 'active' && user.subscriptionTier === 'free'
+      ? await getSeatEntitlement(req.user.id) : null;
     return res.json(
       formatApiResponse({
         status: 200,
         message: "Subscription status retrieved",
-        data: { ...user, userId: req.user.id, tierMeta },
+        data: { ...user, ...membership, userId: req.user.id, tierMeta, isPlanMember: !!membership },
       }),
     );
   } catch (error) {

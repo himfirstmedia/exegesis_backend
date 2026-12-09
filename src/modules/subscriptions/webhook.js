@@ -1,5 +1,6 @@
 import Stripe from "stripe";
 import { prisma } from "../../config/db.js";
+import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit } from './planPolicy.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -11,12 +12,13 @@ const TIER_ORDER = {
   legacy_sower: 1,
   covenant_sower_monthly: 2,
   covenant_sower: 2,
+  ...STUDY_TIER_ORDER,
 };
 
 const getSubscriptionPeriodEnd = (subscription) => {
   const periodEnd =
     subscription.current_period_end ??
-    subscription.items?.data?.[0]?.current_period_end;
+    billingPlanItem(subscription)?.current_period_end;
   return periodEnd != null && isFinite(periodEnd)
     ? new Date(periodEnd * 1000)
     : null;
@@ -60,6 +62,8 @@ const resolveTierFromPriceId = async (priceId, interval) => {
     where: { stripePriceId: priceId },
   });
   if (tier) return tier.id;
+  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => process.env[basePriceKey(id)] === priceId);
+  if (configuredStudyTier && interval === 'month') return `${configuredStudyTier}_monthly`;
 
   try {
     const price = await stripe.prices.retrieve(priceId, {
@@ -141,6 +145,7 @@ export const handleStripeWebhook = async (req, res) => {
           );
           break;
         }
+        if (isRetiredSowerTier(tier)) break;
 
         const user = await prisma.systemUser.findUnique({
           where: { id: userId },
@@ -175,11 +180,19 @@ export const handleStripeWebhook = async (req, res) => {
 
         // Fetch new subscription for accurate period_end
         let periodEnd = null;
+        let paidSubscription;
         try {
-          const sub = await stripe.subscriptions.retrieve(newSubscriptionId);
-          periodEnd = getSubscriptionPeriodEnd(sub);
-        } catch {
+          paidSubscription = await stripe.subscriptions.retrieve(newSubscriptionId);
+          periodEnd = getSubscriptionPeriodEnd(paidSubscription);
+        } catch (error) {
+          if (studyPlan(tier)) throw error; // retry instead of granting unverified seats
           /* fall back */
+        }
+        if (studyPlan(tier)) {
+          const price = billingPlanItem(paidSubscription)?.price;
+          if (!matchesStudyPrice(price, studyPlan(tier).price) ||
+              await resolveTierFromPriceId(price?.id, price?.recurring?.interval) !== newTierId ||
+              !['active', 'trialing'].includes(paidSubscription.status) || !periodEnd) break;
         }
 
         if (!periodEnd) {
@@ -248,6 +261,7 @@ export const handleStripeWebhook = async (req, res) => {
             stripeCustomerId: customerId,
             stripeSubscriptionId: newSubscriptionId,
             accessExpiresAt: periodEnd,
+            ...(studyPlan(tier) && { subscriptionSeatLimit: studySeatLimit(tier, paidSubscription) }),
             ...(legacySowerSlot !== user.legacySowerSlot && {
               legacySowerSlot,
             }),
@@ -300,12 +314,26 @@ export const handleStripeWebhook = async (req, res) => {
           break;
         }
         if ((user.stripeSubscriptionId && user.stripeSubscriptionId !== subId) ||
-            (data.metadata?.userId && data.metadata.userId !== user.id) ||
-            !["active", "trialing"].includes(data.status)) break;
+            (data.metadata?.userId && data.metadata.userId !== user.id)) break;
+        if (!["active", "trialing"].includes(data.status)) {
+          if (studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && user.stripeSubscriptionId === subId) {
+            const current = await stripe.subscriptions.retrieve(subId);
+            if (!['active', 'trialing'].includes(current.status)) {
+              await prisma.systemUser.updateMany({
+                where: { id: user.id, stripeSubscriptionId: subId }, data: { accessExpiresAt: new Date() },
+              });
+            }
+          }
+          break;
+        }
 
         // Resolve tier from price ID (handles all seeded tiers)
-        const priceId = data.items?.data?.[0]?.price?.id;
-        const interval = data.items?.data?.[0]?.price?.recurring?.interval;
+        const isStudy = studyPlan(data.metadata?.tier) || studyPlan(user.subscriptionTier.replace(/_monthly$/, ''));
+        const current = isStudy ? await stripe.subscriptions.retrieve(subId) : data;
+        if (!['active', 'trialing'].includes(current.status)) break;
+        const price = billingPlanItem(current)?.price;
+        const priceId = price?.id;
+        const interval = price?.recurring?.interval;
         const newTierId = await resolveTierFromPriceId(priceId, interval);
 
         if (!newTierId) {
@@ -315,7 +343,10 @@ export const handleStripeWebhook = async (req, res) => {
           break;
         }
 
-        const periodEnd = getSubscriptionPeriodEnd(data);
+        if (isRetiredSowerTier(newTierId)) break;
+        const periodEnd = getSubscriptionPeriodEnd(current);
+        const base = newTierId.replace(/_monthly$/, '');
+        if (studyPlan(base) && (!periodEnd || !matchesStudyPrice(price, studyPlan(base).price))) break;
 
         const currentOrder = TIER_ORDER[user.subscriptionTier] ?? 0;
         const newOrder = TIER_ORDER[newTierId] ?? 0;
@@ -333,6 +364,7 @@ export const handleStripeWebhook = async (req, res) => {
             subscriptionTier: newTierId,
             stripeSubscriptionId: subId,
             ...(periodEnd && { accessExpiresAt: periodEnd }),
+            ...(isStudy || studyPlan(base) ? { subscriptionSeatLimit: studySeatLimit(base, current) } : {}),
             ...(legacySowerSlot !== user.legacySowerSlot && {
               legacySowerSlot,
             }),
@@ -405,16 +437,23 @@ export const handleStripeWebhook = async (req, res) => {
           user = null;
         }
 
-        if (user) {
+        if (user && !isRetiredSowerTier(user.subscriptionTier) && user.stripeSubscriptionId === subscriptionId) {
           // Get accurate period_end from the subscription itself
           try {
             const sub = await stripe.subscriptions.retrieve(subscriptionId);
+            if (studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) &&
+                !['active', 'trialing'].includes(sub.status)) break;
             const periodEnd = getSubscriptionPeriodEnd(sub);
             if (!periodEnd)
               throw new Error("Stripe subscription has no period end");
             await prisma.systemUser.update({
               where: { id: user.id },
-              data: { accessExpiresAt: periodEnd },
+              data: {
+                accessExpiresAt: periodEnd,
+                ...(studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && {
+                  subscriptionSeatLimit: studySeatLimit(user.subscriptionTier.replace(/_monthly$/, ''), sub),
+                }),
+              },
             });
             await logEvent(
               user.id,
@@ -457,6 +496,7 @@ export const handleStripeWebhook = async (req, res) => {
               subscriptionTier: "free",
               stripeSubscriptionId: null,
               accessExpiresAt: null,
+              ...(studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && { subscriptionSeatLimit: 0 }),
             },
           });
           await logEvent(user.id, "cancelled", "free", event.id, {

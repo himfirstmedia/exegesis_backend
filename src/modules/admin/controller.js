@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { prisma } from "../../config/db.js";
 import * as adminService from "./service.js";
 import { formatApiResponse } from "../../utils/helpers.js";
+import { STUDY_PLANS, basePriceKey, billingPlanItem, isRetiredSowerTier, studyPlan, studySeatLimit } from "../subscriptions/planPolicy.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -415,6 +416,8 @@ export const deleteDailyExegesis = async (req, res) => {
  */
 const resolveTierFromPriceId = async (priceId, interval) => {
   if (!priceId) return null;
+  const studyTier = Object.keys(STUDY_PLANS).find(tier => process.env[basePriceKey(tier)] === priceId);
+  if (studyTier) return `${studyTier}_monthly`;
 
   // 1. DB lookup — O(1), no Stripe call needed in the common case
   const tier = await prisma.subscriptionTier.findFirst({
@@ -440,6 +443,11 @@ const resolveTierFromPriceId = async (priceId, interval) => {
 
   return null;
 };
+
+function stripeSeatLimit(tierId, subscription) {
+  const base = tierId?.replace(/_monthly$/, "");
+  return studyPlan(base) ? studySeatLimit(base, subscription) : undefined;
+}
 
 /**
  * Fetch all active Stripe subscriptions, expanding only customer + price
@@ -497,9 +505,11 @@ export const getSubscribedUsers = async (req, res) => {
       const customer = sub.customer;
       const customerId = typeof customer === "object" ? customer.id : customer;
       const email = typeof customer === "object" ? customer.email : null;
-      const priceId = sub.items?.data?.[0]?.price?.id;
-      const interval = sub.items?.data?.[0]?.price?.recurring?.interval;
+      const price = billingPlanItem(sub)?.price;
+      const priceId = price?.id;
+      const interval = price?.recurring?.interval;
       const tierId = await resolveTierFromPriceId(priceId, interval);
+      if (isRetiredSowerTier(tierId)) continue;
       const expiry = resolveSubExpiry(sub);
 
       const existing = stripeByCustomer.get(customerId);
@@ -510,6 +520,7 @@ export const getSubscribedUsers = async (req, res) => {
         stripeCustomerId: customerId,
         stripeEmail: email,
         stripeTier: tierId,
+        subscriptionSeatLimit: stripeSeatLimit(tierId, sub),
         stripeStatus: sub.status,
         stripeCurrentPeriodEnd: expiry ? expiry.toISOString() : null,
         accessExpiresAt: expiry,
@@ -535,6 +546,7 @@ export const getSubscribedUsers = async (req, res) => {
         subscriptionTier: true,
         accessExpiresAt: true,
         legacySowerSlot: true,
+        subscriptionSeatLimit: true,
         stripeCustomerId: true,
         stripeSubscriptionId: true,
         accountStatus: true,
@@ -551,12 +563,13 @@ export const getSubscribedUsers = async (req, res) => {
 
       const needsTierUpdate = stripeData.stripeTier && stripeData.stripeTier !== u.subscriptionTier;
       const needsSubIdUpdate = stripeData.stripeSubscriptionId && stripeData.stripeSubscriptionId !== u.stripeSubscriptionId;
+      const needsSeatUpdate = stripeData.subscriptionSeatLimit !== undefined && stripeData.subscriptionSeatLimit !== u.subscriptionSeatLimit;
       const needsExpiryUpdate = stripeData.accessExpiresAt && (
         !u.accessExpiresAt ||
         Math.abs(new Date(u.accessExpiresAt).getTime() - stripeData.accessExpiresAt.getTime()) > 60_000
       );
 
-      if (needsTierUpdate || needsSubIdUpdate || needsExpiryUpdate) {
+      if (needsTierUpdate || needsSubIdUpdate || needsExpiryUpdate || needsSeatUpdate) {
         const previousTier = u.subscriptionTier;
         syncPromises.push(
           prisma.systemUser.update({
@@ -565,6 +578,7 @@ export const getSubscribedUsers = async (req, res) => {
               ...(needsSubIdUpdate && { stripeSubscriptionId: stripeData.stripeSubscriptionId }),
               ...(needsTierUpdate && { subscriptionTier: stripeData.stripeTier }),
               ...(needsExpiryUpdate && { accessExpiresAt: stripeData.accessExpiresAt }),
+              ...(needsSeatUpdate && { subscriptionSeatLimit: stripeData.subscriptionSeatLimit }),
             },
           }).then(async () => {
             if (needsTierUpdate) {
@@ -581,7 +595,8 @@ export const getSubscribedUsers = async (req, res) => {
             // Update in-memory so the response reflects the fix immediately
             u.subscriptionTier = stripeData.stripeTier || u.subscriptionTier;
             u.stripeSubscriptionId = stripeData.stripeSubscriptionId;
-            u.accessExpiresAt = stripeData.accessExpiresAt;
+            if (needsExpiryUpdate) u.accessExpiresAt = stripeData.accessExpiresAt;
+            if (needsSeatUpdate) u.subscriptionSeatLimit = stripeData.subscriptionSeatLimit;
           })
         );
       }
@@ -618,6 +633,7 @@ export const getSubscribedUsers = async (req, res) => {
           ? (u.accessExpiresAt instanceof Date ? u.accessExpiresAt.toISOString() : u.accessExpiresAt)
           : null,
         legacySowerSlot: u.legacySowerSlot,
+        subscriptionSeatLimit: u.subscriptionSeatLimit,
         isSuspended: suspended,
         isExpired: expired,
         status: expired ? "expired" : suspended ? "suspended" : "active",
@@ -657,6 +673,7 @@ export const getSubscribedUsers = async (req, res) => {
             stripeSubscriptionId: stripeData.stripeSubscriptionId,
             ...(stripeData.stripeTier && { subscriptionTier: stripeData.stripeTier }),
             ...(stripeData.accessExpiresAt && { accessExpiresAt: stripeData.accessExpiresAt }),
+            subscriptionSeatLimit: stripeData.subscriptionSeatLimit,
           },
         }).catch(() => {}); // non-fatal
       }
@@ -673,6 +690,7 @@ export const getSubscribedUsers = async (req, res) => {
         subscriptionTier: stripeData.stripeTier || dbMatch?.subscriptionTier || "unknown",
         accessExpiresAt: stripeData.stripeCurrentPeriodEnd,
         legacySowerSlot: dbMatch?.legacySowerSlot || null,
+        subscriptionSeatLimit: stripeData.subscriptionSeatLimit,
         isSuspended: false,
         isExpired: stripeOnlyExpired,
         status: stripeOnlyExpired ? "expired" : "active",
@@ -751,9 +769,12 @@ export const syncStripeSubscribers = async (req, res) => {
       const customer = sub.customer;
       const customerId = typeof customer === "object" ? customer.id : customer;
       const email = typeof customer === "object" ? customer.email : null;
-      const priceId = sub.items?.data?.[0]?.price?.id;
-      const interval = sub.items?.data?.[0]?.price?.recurring?.interval;
+      const price = billingPlanItem(sub)?.price;
+      const priceId = price?.id;
+      const interval = price?.recurring?.interval;
       const tierId = await resolveTierFromPriceId(priceId, interval);
+      if (isRetiredSowerTier(tierId)) continue;
+      const seatLimit = stripeSeatLimit(tierId, sub);
       const periodEnd = await resolveSubExpiry(sub);
 
       if (!email) continue;
@@ -777,8 +798,9 @@ export const syncStripeSubscribers = async (req, res) => {
       const needsLink = !user.stripeCustomerId || user.stripeCustomerId !== customerId;
       const needsTierUpdate = tierId && user.subscriptionTier !== tierId;
       const needsSubIdUpdate = !user.stripeSubscriptionId || user.stripeSubscriptionId !== sub.id;
+      const needsSeatUpdate = seatLimit !== undefined && seatLimit !== user.subscriptionSeatLimit;
 
-      if (!needsLink && !needsTierUpdate && !needsSubIdUpdate) {
+      if (!needsLink && !needsTierUpdate && !needsSubIdUpdate && !needsSeatUpdate) {
         results.alreadyInSync.push({ email, tierId });
         continue;
       }
@@ -789,6 +811,7 @@ export const syncStripeSubscribers = async (req, res) => {
         data: {
           ...(needsLink && { stripeCustomerId: customerId }),
           ...(needsSubIdUpdate && { stripeSubscriptionId: sub.id }),
+          ...(needsSeatUpdate && { subscriptionSeatLimit: seatLimit }),
           ...(needsTierUpdate && tierId && {
             subscriptionTier: tierId,
             accessExpiresAt: periodEnd,
@@ -1045,8 +1068,6 @@ export const syncStripeTiers = async (req, res) => {
 
 const DEFAULT_TIERS = [
   { id: "free", name: "Free Reader", price: 0, interval: "none", sortOrder: 0, maxSlots: null, features: ["Bible reading", "Daily verse", "Basic tools"] },
-  { id: "legacy_sower_monthly", name: "Legacy Sower Monthly", price: 3.33, interval: "month", sortOrder: 1, maxSlots: 1000, features: ["Full Legacy Ledger and study tools"] },
-  { id: "covenant_sower_monthly", name: "Covenant Sower Monthly", price: 7.77, interval: "month", sortOrder: 2, maxSlots: null, features: ["Full access and future modules"] },
 ];
 
 export const seedSubscriptionTiers = async (req, res) => {
@@ -1109,6 +1130,16 @@ export const updateUserSubscription = async (req, res) => {
     const user = await prisma.systemUser.findUnique({ where: { id: userId } });
     if (!user) {
       return res.status(404).json(formatApiResponse({ status: 404, message: "User not found" }));
+    }
+
+    if (subscriptionTier !== user.subscriptionTier && user.stripeSubscriptionId) {
+      return res.status(409).json(formatApiResponse({
+        status: 409, message: "Change or cancel the Stripe subscription before changing the account tier.",
+      }));
+    }
+    if (subscriptionTier !== user.subscriptionTier &&
+        !["free", "individual_monthly", "family_monthly", "group_monthly"].includes(subscriptionTier)) {
+      return res.status(400).json(formatApiResponse({ status: 400, message: "Invalid or retired subscription tier" }));
     }
 
     const updated = await prisma.systemUser.update({

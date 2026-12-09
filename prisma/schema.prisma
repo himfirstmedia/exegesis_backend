@@ -45,6 +45,9 @@ model SystemUser {
   accessExpiresAt              DateTime?          @map("access_expires_at")
   stripeCustomerId             String?            @unique @map("stripe_customer_id")
   stripeSubscriptionId         String?            @unique @map("stripe_subscription_id")
+  subscriptionSeatLimit        Int                @default(0) @map("subscription_seat_limit")
+  ownedSubscriptionSeats       SubscriptionSeat[] @relation("SubscriptionSeatOwner")
+  subscriptionSeat             SubscriptionSeat?  @relation("SubscriptionSeatMember")
   legacySowerSlot              Int?               @map("legacy_sower_slot")
   supporterBadgeText           String?            @map("supporter_badge_text")
   createdOn                    DateTime           @default(now()) @map("created_on")
@@ -74,6 +77,22 @@ model SystemUser {
   supportMessages              SupportMessage[]
 
   @@map("system_users")
+}
+
+model SubscriptionSeat {
+  id             String     @id @default(uuid())
+  ownerId        String     @map("owner_id")
+  subscriptionId String     @map("subscription_id")
+  email          String
+  memberId       String?    @unique @map("member_id")
+  invitedAt      DateTime   @default(now()) @map("invited_at")
+  acceptedAt     DateTime?  @map("accepted_at")
+  owner          SystemUser  @relation("SubscriptionSeatOwner", fields: [ownerId], references: [id], onDelete: Cascade)
+  member         SystemUser? @relation("SubscriptionSeatMember", fields: [memberId], references: [id], onDelete: Cascade)
+
+  @@unique([subscriptionId, email])
+  @@index([email])
+  @@map("subscription_seats")
 }
 
 model LabSetupCompletion {

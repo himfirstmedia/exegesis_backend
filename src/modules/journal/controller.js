@@ -50,6 +50,9 @@ export const getJournalEntry = async (req, res) => {
       return res.status(401).json({ returnCode: 401, returnMessage: "Unauthorized" });
     }
     const result = await journalService.getJournalEntry(req.body, userId);
+    if (result.returnCode === 200 && !result.returnData?.isPublished && !req.hasSubscriptionAccess) {
+      return res.status(403).json({ returnCode: 403, returnMessage: "Subscription required" });
+    }
     return res.status(result.returnCode || 500).json(result);
   } catch (error) {
     console.error("Get journal entry error:", error);

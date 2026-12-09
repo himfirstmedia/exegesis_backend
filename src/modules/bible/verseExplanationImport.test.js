@@ -662,6 +662,11 @@ test('accepts the Numbers Google Docs format, including bare edition labels and 
     .toThrow('Strong’s heading is missing its ID');
 });
 
+test('accepts Thoughts as the final thoughts heading', () => {
+  const [entry] = parseExplanationDocument(document().replace('\nFinal Thoughts\n', '\nThoughts\n'), { isVerse });
+  expect(entry.studyMetadata.finalThoughts).toBe('Let trust guide your choices.');
+});
+
 test('does not silently ignore incomplete, duplicate, or missing requested entries', () => {
   expect(() => parseExplanationDocument(document().replace('\nFinal Thoughts', ''), { isVerse })).toThrow('finalThoughts');
   expect(() => parseExplanationDocument(`${document()}\n\n${document().replace('Trust God with the future.', 'Different application.')}`, { isVerse }))

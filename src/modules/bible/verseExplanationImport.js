@@ -321,7 +321,7 @@ function parseEntry(reference, lines, isVerse) {
     ['insights', insightsSection],
     ['themes', /^key themes?$/i],
     ['crossReferences', crossReferenceSection],
-    ['finalThoughts', /^\.?[ \t]*final thoughts?$/i],
+    ['finalThoughts', /^\.?[ \t]*(?:final )?thoughts?$/i],
     ['takeaways', /^(?:\d+[.)]?\s*)?takeaways?$/i],
   ];
   let previous = 0;

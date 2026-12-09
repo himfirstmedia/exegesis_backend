@@ -39,6 +39,7 @@ jest.mock("../../config/db.js", () => ({
       findFirst: jest.fn(),
       findMany: jest.fn(),
     },
+    subscriptionSeat: { findUnique: jest.fn().mockResolvedValue(null) },
   },
 }));
 
@@ -146,7 +147,7 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
     expect(res.body.returnData.subscriptionTier).toBe("free");
   });
 
-  test("free user WITH an active Stripe subscription is reconciled and still gets one response", async () => {
+  test("a free user is not re-entitled by an active retired Stripe subscription", async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValueOnce({
       subscriptionTier: "free",
@@ -196,25 +197,19 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
     expect(res.json).toHaveBeenCalledTimes(1);
     expect(res.status).not.toHaveBeenCalled();
     expect(res.body.returnCode).toBe(200);
-    expect(res.body.returnData.subscriptionTier).toBe("covenant_sower_monthly");
-    // The DB was reconciled with the Stripe truth.
-    expect(prisma.systemUser.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "u1" },
-        data: expect.objectContaining({ subscriptionTier: "covenant_sower_monthly" }),
-      }),
-    );
+    expect(res.body.returnData.subscriptionTier).toBe("free");
+    expect(prisma.systemUser.update).not.toHaveBeenCalled();
   });
 
   test("recovers an active plan from the linked customer even when the login email differs", async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValueOnce({ subscriptionTier: "free", stripeCustomerId: "cus_linked" });
-    prisma.subscriptionTier.findFirst.mockResolvedValue({ id: "legacy_sower_monthly" });
+    prisma.subscriptionTier.findFirst.mockResolvedValue({ id: "individual_monthly" });
     stripeInstance.subscriptions.list.mockResolvedValue({
       data: [{
         id: "sub_linked",
         metadata: { userId: "u1" },
-        items: { data: [{ price: { id: "price_legacy_monthly", recurring: { interval: "month" } }, current_period_end: 2208988800 }] },
+        items: { data: [{ price: { id: "price_individual_monthly", recurring: { interval: "month" } }, current_period_end: 2208988800 }] },
       }],
     });
     const res = makeRes();
@@ -224,14 +219,14 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
     expect(prisma.systemUser.update).toHaveBeenCalledWith({
       where: { id: "u1" },
       data: {
-        subscriptionTier: "legacy_sower_monthly", stripeCustomerId: "cus_linked",
-        stripeSubscriptionId: "sub_linked", accessExpiresAt: new Date(2208988800 * 1000),
+        subscriptionTier: "individual_monthly", stripeCustomerId: "cus_linked",
+        stripeSubscriptionId: "sub_linked", accessExpiresAt: new Date(2208988800 * 1000), subscriptionSeatLimit: 1,
       },
     });
-    expect(res.body.returnData).toMatchObject({ userId: "u1", subscriptionTier: "legacy_sower_monthly" });
+    expect(res.body.returnData).toMatchObject({ userId: "u1", subscriptionTier: "individual_monthly" });
   });
 
-  test("paid user (non-free) skips reconciliation and gets one response", async () => {
+  test("a stored retired tier returns free while looking for a replacement", async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValue({
       subscriptionTier: "covenant_sower",
@@ -246,8 +241,8 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
     });
 
     const stripeInstance = getStripeInstance();
-    // Reconciliation must not run for paid users — these should never be called.
-    stripeInstance.customers.list.mockClear();
+    stripeInstance.subscriptions.list.mockResolvedValue({ data: [] });
+    stripeInstance.customers.list.mockResolvedValue({ data: [] });
 
     const req = { user: { id: "u1", email: "reader@example.com" } };
     const res = makeRes();
@@ -255,14 +250,13 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
     await expect(getSubscriptionStatus(req, res)).resolves.not.toThrow();
 
     expect(res.json).toHaveBeenCalledTimes(1);
-    expect(stripeInstance.customers.list).not.toHaveBeenCalled();
     expect(res.body.returnCode).toBe(200);
-    expect(res.body.returnData.subscriptionTier).toBe("covenant_sower");
+    expect(res.body.returnData).toMatchObject({ subscriptionTier: "free", accessExpiresAt: null });
   });
 });
 
 describe('Stripe cancellation status consistency', () => {
-  const paidUser = () => ({ subscriptionTier: 'covenant_sower_monthly', stripeCustomerId: 'cus_test', stripeSubscriptionId: 'sub_test', accessExpiresAt: new Date('2030-01-01'), accountStatus: 'active' });
+  const paidUser = () => ({ subscriptionTier: 'individual_monthly', stripeCustomerId: 'cus_test', stripeSubscriptionId: 'sub_test', accessExpiresAt: new Date('2030-01-01'), accountStatus: 'active', subscriptionSeatLimit: 1 });
   test('immediate Stripe cancellation clears database and response access', async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValue(paidUser());
@@ -272,20 +266,20 @@ describe('Stripe cancellation status consistency', () => {
     stripeInstance.subscriptions.list.mockResolvedValue({ data: [] });
     const res = makeRes();
     await getSubscriptionStatus({ user: { id: 'u' } }, res);
-    expect(prisma.systemUser.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null } });
+    expect(prisma.systemUser.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 } });
     expect(res.body.returnData).toMatchObject({ subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null });
     expect(res.json).toHaveBeenCalledTimes(1);
   });
   test('scheduled cancellation retains access only through the actual paid period', async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValue(paidUser());
-    prisma.subscriptionTier.findUnique.mockResolvedValue({ id: 'covenant_sower_monthly' });
-    prisma.subscriptionTier.findFirst.mockResolvedValue({ id: 'covenant_sower_monthly' });
+    prisma.subscriptionTier.findUnique.mockResolvedValue({ id: 'individual_monthly' });
+    prisma.subscriptionTier.findFirst.mockResolvedValue({ id: 'individual_monthly' });
     const end = 1893456000;
-    stripeInstance.subscriptions.retrieve.mockResolvedValue({ id: 'sub_test', status: 'active', cancel_at_period_end: true, current_period_end: end, items: { data: [{ price: { id: 'price_covenant_monthly', recurring: { interval: 'month' } } }] } });
+    stripeInstance.subscriptions.retrieve.mockResolvedValue({ id: 'sub_test', status: 'active', cancel_at_period_end: true, current_period_end: end, items: { data: [{ price: { id: 'price_individual_monthly', recurring: { interval: 'month' } } }] } });
     const res = makeRes();
     await getSubscriptionStatus({ user: { id: 'u' } }, res);
-    expect(res.body.returnData.subscriptionTier).toBe('covenant_sower_monthly');
+    expect(res.body.returnData.subscriptionTier).toBe('individual_monthly');
     expect(new Date(res.body.returnData.accessExpiresAt).getTime()).toBe(end * 1000);
   });
 });
@@ -503,7 +497,7 @@ describe("listTiers field-safe translation", () => {
     );
     expect(res.body.returnData.tiers[0]).toEqual({
       ...tier,
-      checkoutAvailable: true,
+      checkoutAvailable: false,
       source: 'database',
       name: "Sembrador legado",
       description: "Para lectores comprometidos",

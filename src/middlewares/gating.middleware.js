@@ -1,6 +1,16 @@
 import { prisma } from "../config/db.js";
+import { isRetiredSowerTier, STUDY_TIER_ORDER } from "../modules/subscriptions/planPolicy.js";
+import { getSeatEntitlement } from "../modules/subscriptions/seats.js";
 
-const TIER_ORDER = { free: 0, legacy_sower: 1, legacy_sower_monthly: 1, covenant_sower: 2, covenant_sower_monthly: 2 };
+const TIER_ORDER = { free: 0, legacy_sower: 1, legacy_sower_monthly: 1, covenant_sower: 2, covenant_sower_monthly: 2, ...STUDY_TIER_ORDER };
+const currentAccess = async (id, minimumTier) => {
+  const user = await prisma.systemUser.findUnique({
+    where: { id }, select: { subscriptionTier: true, accessExpiresAt: true },
+  });
+  if (!user || !(user.subscriptionTier === 'free' || isRetiredSowerTier(user.subscriptionTier))) return user;
+  return (TIER_ORDER[minimumTier] > 0 && await getSeatEntitlement(id)) ||
+    { subscriptionTier: 'free', accessExpiresAt: null };
+};
 
 export const requireTier = (minimumTier) => {
   return async (req, res, next) => {
@@ -9,10 +19,7 @@ export const requireTier = (minimumTier) => {
       if (Number(req.user?.userRole) === 1) return next();
       if (!req.user?.id) return res.status(401).json({ returnCode: 401, returnMessage: 'Sign in required' });
 
-      const user = await prisma.systemUser.findUnique({
-        where: { id: req.user.id },
-        select: { subscriptionTier: true, accessExpiresAt: true },
-      });
+      const user = await currentAccess(req.user.id, minimumTier);
 
       if (!user) {
         return res.status(401).json({ returnCode: 401, returnMessage: "User not found" });
@@ -56,10 +63,7 @@ export const checkTier = (minimumTier) => {
         return next();
       }
 
-      const user = await prisma.systemUser.findUnique({
-        where: { id: req.user.id },
-        select: { subscriptionTier: true, accessExpiresAt: true },
-      });
+      const user = await currentAccess(req.user.id, minimumTier);
 
       // accessExpiresAt null = no expiry (always valid)
       const notExpired = user?.accessExpiresAt == null ||
