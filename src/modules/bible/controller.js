@@ -221,9 +221,9 @@ export const addVerseExplanation = async (req, res) => {
   }
 };
 
-const listVerseExplanations = async (req, res, publicList) => {
+const listVerseExplanations = async (req, res, publicList, compactList = false) => {
   try {
-    const result = await bibleService.getAllVersesExplanation(req.body, { publicList });
+    const result = await bibleService.getAllVersesExplanation(req.body, { publicList, compactList });
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error("Get all verse explanations error:", error);
@@ -241,7 +241,7 @@ const listVerseExplanations = async (req, res, publicList) => {
 export const getAllVersesExplanation = (req, res) => listVerseExplanations(req, res, true);
 export const getAdminVersesExplanations = (req, res) => {
   res.set("Cache-Control", "no-store");
-  return listVerseExplanations(req, res, false);
+  return listVerseExplanations(req, res, false, true);
 };
 
 export const addVerseNote = async (req, res) => {

@@ -1488,7 +1488,7 @@ function writeExplanationCursor(row) {
   })).toString("base64url");
 }
 
-export const getAllVersesExplanation = async (data = {}, { publicList = false } = {}) => {
+export const getAllVersesExplanation = async (data = {}, { publicList = false, compactList = false } = {}) => {
   const text = (value) => String(value ?? "").trim();
   const chapter = Number(data.chapter);
   const page = parseInt(data.page, 10);
@@ -1505,9 +1505,10 @@ export const getAllVersesExplanation = async (data = {}, { publicList = false } 
     search: text(data.search),
     creatorName: publicList ? "" : text(data.creatorName),
     lang: normalizeLanguage(data.lang || "en"),
-    includeSource: !publicList && Boolean(data.includeSource),
+    includeSource: !publicList && !compactList && Boolean(data.includeSource),
     publicList,
-    listPreview: data.listPreview === true,
+    compactList,
+    listPreview: compactList || data.listPreview === true,
     cursorPagination,
     cursor,
   }, loadVerseExplanationPage);
@@ -1515,7 +1516,7 @@ export const getAllVersesExplanation = async (data = {}, { publicList = false } 
 
 async function loadVerseExplanationPage(options) {
   const {
-    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview, cursorPagination, cursor, publicList,
+    pageNum, pageSizeNum, bookName, chapter, search, creatorName, lang, includeSource, listPreview, cursorPagination, cursor, publicList, compactList,
   } = options;
   const offset = cursorPagination ? 0 : (pageNum - 1) * pageSizeNum;
 
@@ -1599,7 +1600,7 @@ async function loadVerseExplanationPage(options) {
       nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
     }),
   });
-  return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList });
+  return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList });
 }
 
 function compareExplanationRows(a, b) {
@@ -1652,7 +1653,7 @@ async function rankFilteredExplanations(whereClause, offset, pageSizeNum, cursor
   return [explanations, totalCount];
 }
 
-async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList }) {
+async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList = false }) {
   serialized.explanations = (serialized.explanations || []).map((item) =>
     withLegacyVerseExplanationFields(item),
   );
@@ -1668,13 +1669,22 @@ async function localizeVerseExplanationPage(serialized, { lang, includeSource, l
 
   if (listPreview) {
     const previews = await localizeListPreviews(serialized.explanations, lang, 'explanation');
-    serialized.explanations = previews.map(({ preview, ...row }) => toVerseExplanationListItem({
-      ...row,
-      explanation: preview.explanation,
-      learnMore: preview.learnMore,
-      preview,
-      ...(includeSource ? { source: row } : {}),
-    }));
+    serialized.explanations = previews.map(({ preview, ...row }) => {
+      const listItem = toVerseExplanationListItem({
+        ...row,
+        explanation: preview.explanation,
+        learnMore: preview.learnMore,
+        preview,
+        ...(includeSource ? { source: row } : {}),
+      });
+      if (compactList) {
+        // Compact admin cards render snippets from `preview`; don't repeat the
+        // same text at the top level of every response row.
+        delete listItem.explanation;
+        delete listItem.learnMore;
+      }
+      return listItem;
+    });
     return { status: 200, message: 'Verse explanations fetched successfully', data: serialized };
   }
 

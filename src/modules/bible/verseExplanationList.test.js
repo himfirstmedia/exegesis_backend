@@ -321,6 +321,27 @@ describe("getAllVersesExplanation localization", () => {
     expect(prisma.verseExplanation.findMany).toHaveBeenCalledTimes(8);
   });
 
+  test("compact admin previews omit duplicate snippets and canonical source payloads", async () => {
+    prisma.verseExplanation.findMany.mockResolvedValue([record()]);
+    prisma.systemUser.findMany.mockResolvedValue([]);
+
+    const result = await getAllVersesExplanation({
+      pageSize: 1,
+      listPreview: true,
+      includeSource: true,
+    }, { compactList: true });
+    const [item] = result.data.explanations;
+
+    expect(item.preview).toMatchObject({
+      explanation: expect.any(String),
+      learnMore: expect.any(String),
+      reference: "John 3:16",
+    });
+    expect(item).not.toHaveProperty("explanation");
+    expect(item).not.toHaveProperty("learnMore");
+    expect(item).not.toHaveProperty("source");
+  });
+
   test("translates short shared-study previews without dropping the requested canonical source", async () => {
     const sharedText = "Shared explanation. ".repeat(30).trim();
     prisma.verseExplanation.findMany
