@@ -65,6 +65,36 @@ test('extracts the editor fields, Strong’s labels and cross-reference ranges',
   ]);
 });
 
+test('accepts a missing Section 1 line when Section 2 directly precedes the verse quotation', () => {
+  const text = document().replace('Section1. Mention the Verse\nEcclesiastes 6:10 (BSB)', 'Section 2 –Explanation\nEcclesiastes 6:10 (BSB)');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.exegesis.explanationText).toMatch(/^Solomon describes/);
+  expect(entry.sourceVerseText).toBe('The printed verse text in the document.');
+});
+
+test('accepts a cross-reference edition without a space before the parenthesis', () => {
+  const [entry] = parseExplanationDocument(document().replace('Psalm 115:3 (BSB)', 'Psalm 115:3(BSB)'), { isVerse });
+  expect(entry.crossReferences[0]).toMatchObject({ bookName: 'Psalms', chapter: 115, verseNumber: 3 });
+});
+
+test('reads an original-language word study written inline with its definition', () => {
+  const text = document().replace(
+    `Detailed Strong’s Concordance Word Study
+Named (H7121 – Qara)
+Meaning: To call or name.
+Biblical Significance: Naming signifies authority.
+Contextual Meaning: God knows creation.
+Spiritual Insight: We can trust God.`,
+    `Strong Concordance Word Study
+Named — Qara (קָרָא), Strong's H7121: To call or name.`,
+  );
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies[0]).toEqual({
+    surfaceText: 'Named - Qara', strongsId: 'H7121',
+    customDefinition: 'Hebrew: קָרָא\nTo call or name.', sortOrder: 0,
+  });
+});
+
 test('accepts Verse Introduce as the introduction heading', () => {
   const text = document().replace('Practical Introduction', 'Verse Introduce');
   const [entry] = parseExplanationDocument(text, { isVerse });

@@ -5,6 +5,8 @@ const space = String.raw`[^\S\r\n]`;
 const bsbName = String.raw`(?:BSB|Berean${space}+Standard${space}+Bible)`;
 const bsbLabel = String.raw`(?:${bsbName}(?:${space}*[-–—]${space}*preferred${space}+wording)?)`;
 const bsbSuffix = String.raw`${space}+(?:[-–—]${space}*)?(?:\(${bsbLabel}\)|${bsbLabel}(?:${space}*\(${bsbName}\))?)`;
+// Cross-reference lists sometimes omit the space before "(BSB)".
+const bsbSuffixLoose = String.raw`${space}*(?:\(${bsbLabel}\)|${space}${bsbLabel}(?:${space}*\(${bsbName}\))?)`;
 const referenceCore = String.raw`([^\r\n]+?)[^\S\r\n]+(\d+):(\d+)(?:[^\S\r\n]*[-–—][^\S\r\n]*(\d+))?`;
 const referencePattern = new RegExp(`^${referenceCore}(?:${bsbSuffix})?$`, 'i');
 const explicitBsbHeading = new RegExp(`^${referenceCore}${bsbSuffix}$`, 'i');
@@ -149,6 +151,7 @@ const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
 const surfaceIdParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})\s*\((.+)\):?$`, 'i');
 const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*:\s*(.*))?$`, 'i');
+const originalLanguageInline = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(?:(Hebrew|Greek)\s*:\s*)?(.+?)\s*\(([^()]+)\)\s*,\s*${strongsLabel}\s+(${strongIdList})(?:\s*:\s*(.*))?$`, 'i');
 const surfaceTransliterationId = new RegExp(String.raw`^([^-–—]+?)(?:\s*[-–—]\s*|\s+)\(?${strongsLabel}\s+(${strongIdList})\)?\s*=?\s*$`, 'i');
 const transliterationThenId = new RegExp(String.raw`^([^,]+?)\s+[-–—]\s+${strongsLabel}\s+(${strongIdList})$`, 'i');
 const contextualNote = /^(.+?)\s+[-–—]\s+((?:though\s+)?not represented by a single (?:Hebrew|Greek) word\b.*)$/i;
@@ -244,6 +247,14 @@ function wordHeading(title) {
     }
     const plain = transliterationThenId.exec(metadata);
     if (plain) return [surface.replace(/\s*[-–—]\s*$/, ''), plain[2], plain[1]];
+  }
+  const inlineOriginal = originalLanguageInline.exec(name);
+  if (inlineOriginal) {
+    const [, surface, language, transliteration, original, ids, inline] = inlineOriginal;
+    const script = language ?? (/[\u0590-\u05FF]/.test(original) ? 'Hebrew'
+      : /[\u0370-\u03FF]/.test(original) ? 'Greek' : null);
+    return [surface, ids, transliteration.trim(), script ? `${script}: ${original.trim()}` : original.trim(),
+      inline?.trim()];
   }
   const surfaceTransliteration = surfaceTransliterationId.exec(name);
   if (surfaceTransliteration) {
@@ -381,7 +392,7 @@ function parseEntry(reference, lines, isVerse) {
   const inheritedEdition = positions[12] !== null && Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
   // An unlabeled cross reference inherits the explicitly declared study edition.
   // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
-  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(${bsbSuffix})?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
+  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(${bsbSuffixLoose})?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
   const crossReferences = positions[12] === null ? [] : labeledItems(fields.crossReferences, crossHeading,
     ([, heading, edition], body) => {
       const label = `${heading}${edition ?? ''}`;
@@ -490,7 +501,13 @@ function parseDocumentRange(range, source, headings) {
 
 export function parseExplanationDocument(text, { isVerse, range, onWarning, skipMissing = false } = {}) {
   if (typeof isVerse !== 'function') throw new Error('BSB verse validation is required.');
-  const source = text.replace(/[\u200B\uFEFF]/g, '');
+  // A missing "Section 1" heading can leave "Section 2 –Explanation" directly
+  // above the verse quotation. Treat that mislabeled line as the verse block
+  // start; the real explanation heading follows the quotation.
+  const source = text.replace(/[\u200B\uFEFF]/g, '').replace(
+    /^[ \t]*section[ \t]*2[ \t]*[-–—][ \t]*explanation[ \t]*\r?\n(?=[ \t]*[^\r\n]+[ \t]+\(?BSB\)?[ \t]*\r?$)/gmi,
+    'Section 1 – Mention the Verse\n',
+  );
   const headings = [...source.matchAll(/^[ \t]*(?:section[ \t]*1[ \t]*[.:\-–—]?[ \t]*)?mention the verse[ \t]*\r?$/gmi)];
   const selected = range ? parseDocumentRange(range, source, headings) : null;
   if (selected && !isVerse(selected)) throw new Error(`${referenceLabel(selected)} does not exist in BSB.`);
