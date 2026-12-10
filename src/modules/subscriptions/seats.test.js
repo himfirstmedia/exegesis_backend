@@ -10,7 +10,7 @@ jest.mock('../../config/db.js', () => ({
       findUnique: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn(),
       create: jest.fn(), updateMany: jest.fn(), deleteMany: jest.fn(), delete: jest.fn(),
     },
-    systemUser: { findUnique: jest.fn() },
+    systemUser: { findUnique: jest.fn(), findFirst: jest.fn() },
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
     message: { create: jest.fn() },
@@ -206,4 +206,91 @@ test('does not broadcast when the membership change fails', async () => {
 
   expect(res.status).toHaveBeenCalledWith(409);
   expect(emitToUser).not.toHaveBeenCalled();
+});
+
+const invite = async ({ existing = null, invitee = null, currentSeat = null, seatsUsed = 1 } = {}) => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockImplementation(async ({ where }) => {
+    if (where.subscriptionId_email) return existing;
+    if (where.memberId) return currentSeat;
+    if (where.id) return currentSeat;
+    return null;
+  });
+  prisma.subscriptionSeat.count.mockResolvedValue(seatsUsed);
+  prisma.subscriptionSeat.create.mockResolvedValue({ id: 'seat-new', acceptedAt: null });
+  prisma.systemUser.findFirst.mockResolvedValue(invitee);
+  prisma.systemUser.findUnique.mockImplementation(async ({ where }) => {
+    if (where.id === 'owner') return owner;
+    if (where.email) return invitee;
+    return null;
+  });
+  const res = response();
+  await changeSeats({ user: { id: 'owner' }, body: { action: 'invite', email: 'new@example.com' } }, res, jest.fn());
+  return { res, payload: res.json.mock.calls[0][0] };
+};
+
+test('invites an address without an account and explains the next step', async () => {
+  const { res, payload } = await invite();
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(payload.returnData).toMatchObject({ id: 'seat-new', accepted: false, account: 'none' });
+  expect(payload.returnMessage).toMatch(/create an account/);
+  expect(prisma.message.create).toHaveBeenCalled();
+});
+
+test('resends a pending invitation instead of creating a duplicate', async () => {
+  const { res, payload } = await invite({ existing: { id: 'seat-pending', acceptedAt: null } });
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(payload.returnMessage).toMatch(/already pending/);
+  expect(payload.returnData).toMatchObject({ id: 'seat-pending', accepted: false });
+  expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
+});
+
+test('refuses to invite someone who already accepted a seat on this plan', async () => {
+  const { res, payload } = await invite({ existing: { id: 'seat-1', acceptedAt: new Date() } });
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(payload.returnMessage).toMatch(/already a member of this plan/);
+  expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
+});
+
+test('refuses to invite an active member of another plan', async () => {
+  const invitee = { id: 'other-member', emailVerified: true, accountStatus: 'active' };
+  const currentSeat = seat({ id: 'other-seat', ownerId: 'other-owner', memberId: 'other-member', owner: { ...owner, id: 'other-owner' } });
+  prisma.subscriptionSeat.findMany.mockResolvedValue([{ id: 'other-seat' }]);
+
+  const { res, payload } = await invite({ invitee, currentSeat });
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(payload.returnMessage).toMatch(/already on another plan/);
+  expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
+});
+
+test('refuses to invite a suspended account', async () => {
+  const { res, payload } = await invite({ invitee: { id: 'suspended', emailVerified: true, accountStatus: 'suspended' } });
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(payload.returnMessage).toMatch(/suspended/);
+  expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
+});
+
+test('invites an existing account that still needs to verify its email', async () => {
+  const { res, payload } = await invite({ invitee: { id: 'unverified', emailVerified: false, accountStatus: 'active' } });
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(payload.returnData).toMatchObject({ account: 'unverified' });
+  expect(payload.returnMessage).toMatch(/verify their email/);
+});
+
+test('refuses an invitation to the plan owner', async () => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockResolvedValue(null);
+  prisma.systemUser.findFirst.mockResolvedValue({ id: 'owner', emailVerified: true, accountStatus: 'active' });
+
+  const res = response();
+  await changeSeats({ user: { id: 'owner' }, body: { action: 'invite', email: 'owner@example.com' } }, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(400);
+  expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
 });

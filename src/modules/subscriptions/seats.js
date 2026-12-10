@@ -160,10 +160,36 @@ export async function changeSeats(req, res, next) {
       if (action === 'invite') {
         if (email === owner.email.toLowerCase()) return [400, 'The plan owner already has a seat'];
         const existing = await tx.subscriptionSeat.findUnique({ where: { subscriptionId_email: { subscriptionId, email } } });
-        if (existing) return [200, 'Invitation already exists', { id: existing.id, accepted: !!existing.acceptedAt }];
+        if (existing?.acceptedAt) return [409, 'This person is already a member of this plan'];
+        const invitee = await tx.systemUser.findFirst({
+          where: { email: { equals: email, mode: 'insensitive' } },
+          select: { id: true, emailVerified: true, accountStatus: true },
+        });
+        if (invitee && invitee.id === owner.id) return [400, 'The plan owner already has a seat'];
+        if (invitee && invitee.accountStatus !== 'active') {
+          return [409, 'This account is suspended and cannot join a plan'];
+        }
+        let account = 'none';
+        if (invitee) {
+          const current = await tx.subscriptionSeat.findUnique({
+            where: { memberId: invitee.id }, include: { owner: { select: ownerFields } },
+          });
+          if (await seatHasAccess(tx, current)) {
+            return [409, 'This person is already on another plan. They need to leave it before joining this one.'];
+          }
+          account = invitee.emailVerified ? 'active' : 'unverified';
+        }
+        if (existing) {
+          return [200, 'Invitation already pending. We sent it again.', { id: existing.id, accepted: false, account }];
+        }
         if (await tx.subscriptionSeat.count({ where }) >= capacity(owner)) return [409, 'No seats are available'];
         const invite = await tx.subscriptionSeat.create({ data: { ...where, email } });
-        return [200, 'Invitation created', { id: invite.id, accepted: false }];
+        const message = account === 'none'
+          ? 'Invitation sent. They will need to create an account with this email.'
+          : account === 'unverified'
+            ? 'Invitation sent. They need to verify their email before accepting.'
+            : 'Invitation sent.';
+        return [200, message, { id: invite.id, accepted: false, account }];
       }
 
       const account = await tx.systemUser.findUnique({
@@ -195,7 +221,7 @@ export async function changeSeats(req, res, next) {
         catch (error) { console.warn('[PlanMembership] Realtime refresh failed:', error.message); }
       }
     }
-    if (action === 'invite' && status === 200 && message === 'Invitation created' && data?.id) {
+    if (action === 'invite' && status === 200 && data?.id && !data.accepted) {
       const owner = await prisma.systemUser.findUnique({
         where: { id: req.user.id },
         select: { firstName: true, lastName: true, username: true, subscriptionTier: true },
