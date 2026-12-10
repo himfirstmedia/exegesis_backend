@@ -25,6 +25,7 @@ jest.mock("../../config/db.js", () => ({
       findMany: jest.fn(),
     },
     dailyVerse: {},
+    supportMessage: { findMany: jest.fn() },
   },
 }));
 
@@ -35,7 +36,26 @@ const {
   registerToken,
   updateSettings,
   getUsersDueForReminder,
+  getUnreadSupportAlerts,
 } = require("./service.js");
+
+test("recovers unread support replies for the signed-in user with the original push identifiers", async () => {
+  prisma.supportMessage.findMany.mockResolvedValue([
+    { id: 9n, ticketId: 7n, body: "Latest\nreply" },
+    { id: 8n, ticketId: 7n, body: "Earlier reply" },
+  ]);
+
+  const alerts = await getUnreadSupportAlerts("reader");
+
+  expect(prisma.supportMessage.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: { readAt: null, senderRole: "admin", ticket: { userId: "reader", userUnread: true } },
+  }));
+  expect(alerts.map(alert => alert.data.notificationId)).toEqual(["support-message-8", "support-message-9"]);
+  expect(alerts[1]).toEqual({
+    body: "Latest reply",
+    data: { kind: "support-message", ticketId: "7", messageId: "9", notificationId: "support-message-9" },
+  });
+});
 
 describe("push sending", () => {
   beforeAll(() => {
@@ -80,6 +100,7 @@ describe("push sending", () => {
     expect(payload.token).toBe("good-token");
     expect(payload.notification).toEqual({ title: "Daily verse", body: "Read today" });
     expect(payload.android.priority).toBe("high");
+    expect(payload.android.ttl).toBe(7 * 86_400_000);
     expect(payload.android.notification.channelId).toBe("exegesis-default");
     expect(payload.apns.headers["apns-priority"]).toBe("10");
     expect(payload.webpush.headers.Urgency).toBe("high");

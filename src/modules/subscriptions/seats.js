@@ -84,7 +84,7 @@ const appUrl = () => (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'htt
 export async function notifyPlanInvitation({ email, inviteId, owner }) {
   const ownerLabel = ownerName(owner) || owner.username || 'A plan owner';
   const planLabel = planName(owner.subscriptionTier);
-  const inviteUrl = `${appUrl()}/sower?invite=${encodeURIComponent(inviteId)}`;
+  const inviteUrl = `${appUrl()}/sower/invite?invite=${encodeURIComponent(inviteId)}`;
   const notifyExistingUser = async () => {
     const invitee = await prisma.systemUser.findUnique({
       where: { email }, select: { id: true, emailVerified: true, accountStatus: true },

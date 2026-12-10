@@ -195,14 +195,42 @@ export const updateSettings = async (userId, patch) => {
 
 // ── Sending ──────────────────────────────────────────────────────────────────
 
+// Support messages already persist independently of device tokens. A device
+// registered after a reply was sent can recover it without changing receipts.
+export async function getUnreadSupportAlerts(userId) {
+  const messages = await prisma.supportMessage.findMany({
+    where: {
+      readAt: null,
+      senderRole: 'admin',
+      ticket: { userId, userUnread: true },
+    },
+    orderBy: [{ createdOn: 'desc' }, { id: 'desc' }],
+    take: 50,
+    select: { id: true, ticketId: true, body: true },
+  });
+  return messages.reverse().map(message => ({
+    body: message.body.replace(/\s+/g, ' ').trim().slice(0, 140),
+    data: {
+      kind: 'support-message',
+      ticketId: String(message.ticketId),
+      messageId: String(message.id),
+      notificationId: `support-message-${message.id}`,
+    },
+  }));
+}
+
 const MAX_TOKENS_PER_BATCH = 500;
 
 /**
  * Send a notification to every token belonging to the given user ids.
  * Prunes tokens that FCM reports as invalid/unregistered.
  * Returns { sent, pruned } — counts only (never throws).
+ *
+ * The default TTL is seven days so a phone that was offline (or had no signal
+ * when the event happened) still gets the alert when it reconnects, similar to
+ * a messaging app. Time-sensitive reminders pass a shorter TTL explicitly.
  */
-export const sendToUsers = async (userIds, { title, body, imageUrl, data = {}, platforms, ttlSeconds = 86400 }) => {
+export const sendToUsers = async (userIds, { title, body, imageUrl, data = {}, platforms, ttlSeconds = 7 * 24 * 60 * 60 }) => {
   if (!(await verifyPushCredentials())) {
     return { sent: 0, pruned: 0, acceptedUserIds: [], disabled: true };
   }
@@ -215,8 +243,7 @@ export const sendToUsers = async (userIds, { title, body, imageUrl, data = {}, p
   if (!tokens.length) return { sent: 0, pruned: 0, acceptedUserIds: [], noTokens: true };
 
   const baseUrl = process.env.CLIENT_URL || "https://app.exegesisproject.org";
-  const base = new URL(baseUrl);
-  const target = new URL(data.link || "/", base);
+  const base = new URL(baseUrl);  const target = new URL(data.link || "/", base);
   const link = target.origin === base.origin ? target.href : base.href;
   const payload = Object.fromEntries(Object.entries({ ...data, link, sentAt: new Date().toISOString() })
     .map(([k, v]) => [k, String(v ?? "")]));

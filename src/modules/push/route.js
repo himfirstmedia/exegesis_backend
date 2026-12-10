@@ -12,6 +12,7 @@ import {
   getPushSettings,
   updatePushSettings,
   sendTestPush,
+  getPendingSupportPushes,
 } from "./controller.js";
 
 const router = Router();
@@ -21,5 +22,6 @@ router.post("/unregister-token", authenticate, unregisterPushToken);
 router.post("/get-settings", authenticate, getPushSettings);
 router.post("/update-settings", authenticate, updatePushSettings);
 router.post("/test", authenticate, sendTestPush);
+router.post("/pending-support", authenticate, getPendingSupportPushes);
 
 export default router;

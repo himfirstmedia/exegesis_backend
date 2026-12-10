@@ -17,9 +17,19 @@ import {
   getSettings,
   updateSettings,
   sendToUsers,
+  getUnreadSupportAlerts,
   ok,
 } from "./service.js";
 import { formatApiResponse as format } from "../../utils/helpers.js";
+
+export const getPendingSupportPushes = async (req, res, next) => {
+  try {
+    const alerts = await getUnreadSupportAlerts(req.user.id);
+    return ok(res, "Unread support alerts fetched", alerts);
+  } catch (error) {
+    next(error);
+  }
+};
 
 export const registerPushToken = async (req, res) => {
   try {

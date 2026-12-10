@@ -95,7 +95,7 @@ test('notifies a verified invitee by socket, mobile push, and email', async () =
   });
   expect(emailTemplates.planInvitation).toHaveBeenCalledWith(expect.objectContaining({
     ownerName: 'Plan Owner', planName: 'Family',
-    inviteUrl: expect.stringContaining('/sower?invite=seat-1'),
+    inviteUrl: expect.stringContaining('/sower/invite?invite=seat-1'),
   }));
   expect(prisma.message.create).toHaveBeenCalledWith({
     data: expect.objectContaining({
