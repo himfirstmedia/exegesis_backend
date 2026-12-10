@@ -4,6 +4,8 @@ Shared Express/Prisma/PostgreSQL API for the Exegesis mobile and web application
 
 ## Documentation
 
+- [Google redirect login: exact domain/callback values and backend checklist](docs/google-redirect-login.md).
+
 - [Complete backend and integrations manual](docs/PLATFORM_GUIDE.md).
 - [Support notification setup, delivery diagnostics and acceptance tests](docs/support-push.md).
 - [R2 account migration and verification](docs/R2_ACCOUNT_MIGRATION.md).
