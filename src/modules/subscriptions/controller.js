@@ -154,13 +154,19 @@ export const changeAdditionalMembers = async (req, res, next) => {
       }
       const prices = await verifiedStudyPrices(tier);
       if (!prices) return { status: 409, message: 'Plan pricing is being updated. Please try again later.' };
-      const subscription = await stripe.subscriptions.retrieve(owner.stripeSubscriptionId);
+    const subscription = await stripe.subscriptions.retrieve(owner.stripeSubscriptionId, { expand: ['latest_invoice'] });
       if (!ACCESS_STATUSES.has(subscription.status) || !belongsToUser(subscription, id) ||
           subscriptionCustomerId(subscription) !== owner.stripeCustomerId ||
           billingPlanItem(subscription)?.price?.id !== prices.base.id) {
         return { status: 409, message: 'Manage the existing subscription in the billing portal' };
       }
-      if (subscription.pending_update) return { status: 409, message: 'A billing change is awaiting payment' };
+    if (subscription.pending_update) {
+      return {
+        status: 409,
+        message: 'A billing change is awaiting payment',
+        data: { url: subscription.latest_invoice?.hosted_invoice_url },
+      };
+    }
       const extra = subscription.items.data.find(item => item.price.id === prices.extra.id);
       const previous = extra?.quantity ?? 0;
       if (extraMembers === previous) return { status: 200, data: { limit } };

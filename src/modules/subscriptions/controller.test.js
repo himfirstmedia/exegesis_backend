@@ -7,6 +7,7 @@
  * must only mutate state; the outer flow sends exactly one response.
  */
 import {
+  changeAdditionalMembers,
   createCheckoutSession,
   getSubscriptionStatus,
   listTiers,
@@ -98,6 +99,69 @@ test('checkout refuses unknown billing intervals before any Stripe call', async 
   await createCheckoutSession({ user: { id: 'u' }, body: { tier: 'legacy_sower', interval: 'week' } }, res);
   expect(res.status).toHaveBeenCalledWith(400);
   expect(stripeInstance.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+describe('seat change billing', () => {
+  const owner = { subscriptionTier: 'family_monthly', accountStatus: 'active', stripeSubscriptionId: 'sub_family', stripeCustomerId: 'cus_family' };
+  const prices = {
+    price_family: { id: 'price_family', unit_amount: 2900 },
+    price_seat: { id: 'price_seat', unit_amount: 499 },
+  };
+  const subscription = {
+    id: 'sub_family', status: 'active', customer: 'cus_family', metadata: { userId: 'u' },
+    items: { data: [{ id: 'base', price: prices.price_family }, { id: 'extra', price: prices.price_seat, quantity: 1 }] },
+  };
+  const invoiceUrl = 'https://invoice.stripe.com/test';
+  let previousPrice;
+
+  beforeEach(() => {
+    previousPrice = process.env.STRIPE_FAMILY_EXTRA_MEMBER_PRICE_ID;
+    process.env.STRIPE_FAMILY_EXTRA_MEMBER_PRICE_ID = 'price_seat';
+    const prisma = getPrisma();
+    prisma.$transaction = jest.fn(callback => callback(prisma));
+    prisma.$queryRaw = jest.fn();
+    prisma.subscriptionSeat.count = jest.fn().mockResolvedValue(0);
+    prisma.systemUser.findUnique.mockResolvedValue(owner);
+    prisma.subscriptionTier.findUnique.mockResolvedValue({ stripePriceId: 'price_family' });
+    stripeInstance.prices.retrieve.mockImplementation(async id => ({
+      ...prices[id], active: true, currency: 'usd', product: { active: true },
+      recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+    }));
+  });
+
+  afterEach(() => {
+    if (previousPrice === undefined) delete process.env.STRIPE_FAMILY_EXTRA_MEMBER_PRICE_ID;
+    else process.env.STRIPE_FAMILY_EXTRA_MEMBER_PRICE_ID = previousPrice;
+  });
+
+  test('invoices added seats immediately and leaves the seat limit alone if payment is pending', async () => {
+    stripeInstance.subscriptions.retrieve.mockResolvedValue(subscription);
+    stripeInstance.subscriptions.update.mockResolvedValue({
+      pending_update: {}, latest_invoice: { hosted_invoice_url: invoiceUrl },
+    });
+    const res = makeRes();
+    await changeAdditionalMembers({ user: { id: 'u' }, body: { extraMembers: 2 } }, res, jest.fn());
+
+    expect(stripeInstance.subscriptions.update).toHaveBeenCalledWith('sub_family', expect.objectContaining({
+      items: [{ id: 'extra', quantity: 2 }],
+      proration_behavior: 'always_invoice',
+      payment_behavior: 'pending_if_incomplete',
+    }));
+    expect(getPrisma().systemUser.update).not.toHaveBeenCalled();
+    expect(res.body).toMatchObject({ returnCode: 409, returnData: { url: invoiceUrl } });
+  });
+
+  test('returns the outstanding invoice without creating a second billing change', async () => {
+    stripeInstance.subscriptions.retrieve.mockResolvedValue({
+      ...subscription, pending_update: {}, latest_invoice: { hosted_invoice_url: invoiceUrl },
+    });
+    const res = makeRes();
+    await changeAdditionalMembers({ user: { id: 'u' }, body: { extraMembers: 2 } }, res, jest.fn());
+
+    expect(stripeInstance.subscriptions.retrieve).toHaveBeenCalledWith('sub_family', { expand: ['latest_invoice'] });
+    expect(stripeInstance.subscriptions.update).not.toHaveBeenCalled();
+    expect(res.body).toMatchObject({ returnCode: 409, returnData: { url: invoiceUrl } });
+  });
 });
 
 test('checkout refuses retired yearly offers', async () => {
