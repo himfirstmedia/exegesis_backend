@@ -463,6 +463,14 @@ export const register = async (data) => {
   return { status: 200, message: "Account created successfully, please verify your email before logging in" };
 };
 
+const markEmailVerified = (user, data = {}) => prisma.systemUser.update({
+  where: { id: user.id, email: user.email },
+  data: { ...data, emailVerified: true },
+}).catch(error => {
+  if (error.code === "P2025") return null;
+  throw error;
+});
+
 export const verifyAccount = async (data) => {
   const { email, code } = data;
 
@@ -497,10 +505,9 @@ export const verifyAccount = async (data) => {
     data: { status: true },
   });
 
-  await prisma.systemUser.update({
-    where: { id: user.id },
-    data: { emailVerified: true, isLoggedIn: true },
-  });
+  if (!await markEmailVerified(user, { isLoggedIn: true })) {
+    return { status: 400, message: "Email changed. Request a new verification code." };
+  }
 
   const role = await prisma.role.findFirst({ where: { id: user.userRole } });
   const token = generateToken(user);
@@ -574,10 +581,9 @@ export const verifyCode = async (data) => {
     });
   }
 
-  await prisma.systemUser.update({
-    where: { id: user.id },
-    data: { emailVerified: true },
-  });
+  if (!await markEmailVerified(user)) {
+    return { status: 400, message: "Email changed. Request a new verification code." };
+  }
 
   // Issue a short-lived proof that the caller proved control of this inbox.
   // `set-password` requires it, so knowing an email address is never enough
@@ -848,14 +854,16 @@ export const updateCurrentUser = async (userId, data) => {
   if (data.dateOfBirth && !isNaN(Date.parse(data.dateOfBirth))) updateData.dateOfBirth = new Date(data.dateOfBirth);
   if (data.gender) updateData.gender = data.gender;
   if (data.maritalStatus !== undefined) updateData.maritalStatus = data.maritalStatus;
-  if (data.email && data.email !== user.email) {
+  const newEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
+  if (newEmail && newEmail !== user.email.toLowerCase()) {
     const existingEmail = await prisma.systemUser.findFirst({
-      where: { email: data.email.toLowerCase(), id: { not: user.id } },
+      where: { email: newEmail, id: { not: user.id } },
     });
     if (existingEmail) {
       return { status: 400, message: "Email already exists" };
     }
-    updateData.email = data.email.toLowerCase();
+    updateData.email = newEmail;
+    updateData.emailVerified = false;
   }
   if (data.phoneNumber) updateData.phoneNumber = data.phoneNumber;
   if (data.alternativePhone !== undefined) updateData.alternativePhone = data.alternativePhone;

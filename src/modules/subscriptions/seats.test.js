@@ -1,4 +1,4 @@
-import { changeSeats, getSeatEntitlement, notifyPlanInvitation } from './seats.js';
+import { changeSeats, getSeatEntitlement, listSeats, notifyPlanInvitation } from './seats.js';
 import { prisma } from '../../config/db.js';
 import { emitToUser, REALTIME_EVENTS } from '../../realtime/index.js';
 import { emailTemplates } from '../../utils/emailTemplates.js';
@@ -10,7 +10,7 @@ jest.mock('../../config/db.js', () => ({
       findUnique: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn(),
       create: jest.fn(), updateMany: jest.fn(), deleteMany: jest.fn(), delete: jest.fn(),
     },
-    systemUser: { findUnique: jest.fn(), findFirst: jest.fn() },
+    systemUser: { findUnique: jest.fn() },
     $transaction: jest.fn(),
     $queryRaw: jest.fn(),
     message: { create: jest.fn() },
@@ -37,7 +37,7 @@ const owner = {
 };
 const seat = (overrides = {}) => ({
   id: 'seat-1', ownerId: 'owner', subscriptionId: 'sub_1', email: 'member@example.com',
-  memberId: 'member', acceptedAt: new Date(), owner, ...overrides,
+  memberId: 'member', acceptedAt: new Date(), invitedAt: new Date(), owner, ...overrides,
 });
 
 beforeEach(() => jest.clearAllMocks());
@@ -82,7 +82,7 @@ test('notifies a verified invitee by socket, mobile push, and email', async () =
     id: 'member', emailVerified: true, accountStatus: 'active',
   });
   await notifyPlanInvitation({
-    email: 'member@example.com', inviteId: 'seat-1', owner,
+    email: 'member@example.com', inviteId: 'seat-1', owner, expiration: future,
   });
 
   expect(emitToUser).toHaveBeenCalledWith('member', REALTIME_EVENTS.notificationNew, expect.objectContaining({
@@ -91,7 +91,7 @@ test('notifies a verified invitee by socket, mobile push, and email', async () =
   }));
   const socketPayload = emitToUser.mock.calls[0][2];
   expect(sendToUsers).toHaveBeenCalledWith(['member'], {
-    ...socketPayload, platforms: ['ios', 'android'],
+    ...socketPayload, platforms: ['ios', 'android'], ttlSeconds: expect.any(Number),
   });
   expect(emailTemplates.planInvitation).toHaveBeenCalledWith(expect.objectContaining({
     ownerName: 'Plan Owner', planName: 'Family',
@@ -108,7 +108,7 @@ test('still emails an address with no verified app account', async () => {
   prisma.systemUser.findUnique.mockResolvedValue(null);
 
   await notifyPlanInvitation({
-    email: 'new@example.com', inviteId: 'seat-2', owner,
+    email: 'new@example.com', inviteId: 'seat-2', owner, expiration: future,
   });
 
   expect(emitToUser).not.toHaveBeenCalled();
@@ -125,7 +125,7 @@ test('a socket outage never fails the invitation email', async () => {
   emitToUser.mockImplementationOnce(() => { throw new Error('socket unavailable'); });
 
   await expect(notifyPlanInvitation({
-    email: 'member@example.com', inviteId: 'seat-3', owner,
+    email: 'member@example.com', inviteId: 'seat-3', owner, expiration: future,
   })).resolves.toBeUndefined();
 
   expect(prisma.message.create).toHaveBeenCalled();
@@ -217,11 +217,10 @@ const invite = async ({ existing = null, invitee = null, currentSeat = null, sea
     return null;
   });
   prisma.subscriptionSeat.count.mockResolvedValue(seatsUsed);
-  prisma.subscriptionSeat.create.mockResolvedValue({ id: 'seat-new', acceptedAt: null });
-  prisma.systemUser.findFirst.mockResolvedValue(invitee);
+  prisma.subscriptionSeat.create.mockImplementation(async ({ data }) => ({ ...data, id: 'seat-new', acceptedAt: null }));
   prisma.systemUser.findUnique.mockImplementation(async ({ where }) => {
-    if (where.id === 'owner') return owner;
     if (where.email) return invitee;
+    if (where.id === 'owner') return owner;
     return null;
   });
   const res = response();
@@ -239,7 +238,7 @@ test('invites an address without an account and explains the next step', async (
 });
 
 test('resends a pending invitation instead of creating a duplicate', async () => {
-  const { res, payload } = await invite({ existing: { id: 'seat-pending', acceptedAt: null } });
+  const { res, payload } = await invite({ existing: seat({ id: 'seat-pending', acceptedAt: null, memberId: null }) });
 
   expect(res.status).toHaveBeenCalledWith(200);
   expect(payload.returnMessage).toMatch(/already pending/);
@@ -286,11 +285,106 @@ test('invites an existing account that still needs to verify its email', async (
 test('refuses an invitation to the plan owner', async () => {
   runTransaction();
   prisma.subscriptionSeat.findUnique.mockResolvedValue(null);
-  prisma.systemUser.findFirst.mockResolvedValue({ id: 'owner', emailVerified: true, accountStatus: 'active' });
+  prisma.systemUser.findUnique.mockResolvedValue(owner);
 
   const res = response();
   await changeSeats({ user: { id: 'owner' }, body: { action: 'invite', email: 'owner@example.com' } }, res, jest.fn());
 
   expect(res.status).toHaveBeenCalledWith(400);
   expect(prisma.subscriptionSeat.create).not.toHaveBeenCalled();
+});
+
+const eightDaysAgo = () => new Date(Date.now() - 8 * 86_400_000);
+
+test('binds a new invitation to the existing account without cancelling or changing its paid plan', async () => {
+  const invitee = { id: 'paid', emailVerified: true, accountStatus: 'active', subscriptionTier: 'individual_monthly' };
+  const { res, payload } = await invite({ invitee });
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.subscriptionSeat.create).toHaveBeenCalledWith({
+    data: expect.objectContaining({ invitedUserId: 'paid', email: 'new@example.com' }),
+  });
+  expect(payload.returnData.expiresAt).toBeDefined();
+});
+
+test('reissues an expired invitation with a new ID and excludes expired reservations from capacity', async () => {
+  const existing = seat({ memberId: null, acceptedAt: null, invitedAt: eightDaysAgo() });
+  const { res, payload } = await invite({ existing });
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(prisma.subscriptionSeat.count).toHaveBeenCalledWith({ where: {
+    ownerId: 'owner', subscriptionId: 'sub_1',
+    OR: [{ acceptedAt: { not: null } }, { invitedAt: { gt: expect.any(Date) } }],
+  } });
+  expect(prisma.subscriptionSeat.delete).toHaveBeenCalledWith({ where: { id: existing.id } });
+  expect(payload.returnData.id).not.toBe(existing.id);
+});
+
+async function attemptAcceptance(accountOverrides = {}, seatOverrides = {}) {
+  runTransaction();
+  const pending = seat({ memberId: null, acceptedAt: null, ...seatOverrides });
+  prisma.subscriptionSeat.findUnique.mockImplementation(async ({ where }) => where.id ? pending : null);
+  prisma.systemUser.findUnique.mockImplementation(async ({ where }) => where.id === 'owner' ? owner : ({
+    id: 'member', email: 'member@example.com', emailVerified: true, accountStatus: 'active',
+    subscriptionTier: 'free', ...accountOverrides,
+  }));
+  prisma.subscriptionSeat.count.mockResolvedValue(0);
+  prisma.subscriptionSeat.updateMany.mockResolvedValue({ count: 1 });
+  const res = response();
+  await changeSeats({ user: { id: 'member' }, body: { action: 'accept', id: pending.id } }, res, jest.fn());
+  return res;
+}
+
+test.each([
+  ['another email', { email: 'someone-else@example.com' }, {}],
+  ['an unverified email', { emailVerified: false }, {}],
+  ['a different account with the same email', {}, { invitedUserId: 'original-invitee' }],
+])('hides invitation details from %s even if the link has expired', async (_label, account, invitation) => {
+  const res = await attemptAcceptance(account, { ...invitation, invitedAt: eightDaysAgo() });
+  expect(res.status).toHaveBeenCalledWith(404);
+  expect(prisma.subscriptionSeat.updateMany).not.toHaveBeenCalled();
+});
+
+test('returns expired only to the eligible account and does not grant a seat', async () => {
+  const res = await attemptAcceptance({}, { invitedUserId: 'member', invitedAt: eightDaysAgo() });
+  expect(res.status).toHaveBeenCalledWith(410);
+  expect(prisma.subscriptionSeat.updateMany).not.toHaveBeenCalled();
+});
+
+test('blocks acceptance while a linked Individual plan is still on the account, even past its cached end date', async () => {
+  const res = await attemptAcceptance({
+    subscriptionTier: 'individual_monthly', stripeSubscriptionId: 'sub_individual', accessExpiresAt: eightDaysAgo(),
+  });
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(res.json.mock.calls[0][0].returnMessage).toMatch(/current paid plan must end/);
+  expect(prisma.subscriptionSeat.updateMany).not.toHaveBeenCalled();
+});
+
+test.each(['individual_monthly', 'legacy_sower_monthly', 'covenant_sower_monthly'])(
+  'allows acceptance with expired or retired %s',
+  async subscriptionTier => {
+    const res = await attemptAcceptance({ subscriptionTier, accessExpiresAt: eightDaysAgo() });
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(prisma.subscriptionSeat.updateMany).toHaveBeenCalledTimes(1);
+  },
+);
+
+test('lists only unexpired invitations intended for the verified account', async () => {
+  prisma.systemUser.findUnique.mockResolvedValue({
+    ...owner, id: 'member', email: 'member@example.com', emailVerified: true,
+    subscriptionTier: 'individual_monthly',
+  });
+  prisma.subscriptionSeat.findMany.mockResolvedValue([seat({ acceptedAt: null, memberId: null })]);
+  prisma.subscriptionSeat.findUnique.mockResolvedValue(null);
+  const res = response();
+  await listSeats({ user: { id: 'member' } }, res, jest.fn());
+  expect(prisma.subscriptionSeat.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: {
+      email: 'member@example.com', memberId: null, invitedAt: { gt: expect.any(Date) },
+      OR: [{ invitedUserId: null }, { invitedUserId: 'member' }],
+    },
+  }));
+  expect(res.json.mock.calls[0][0].returnData).toMatchObject({
+    personalPlanBlocksAcceptance: true, invitations: [{ id: 'seat-1', expiresAt: expect.anything() }],
+  });
 });

@@ -3,6 +3,7 @@ import { formatApiResponse } from '../../utils/helpers.js';
 import { emailTemplates } from '../../utils/emailTemplates.js';
 import { emitToUser, REALTIME_EVENTS } from '../../realtime/index.js';
 import { sendToUsers } from '../push/service.js';
+import { studyPlan } from './planPolicy.js';
 
 const ownerFields = {
   id: true, email: true, firstName: true, lastName: true, accountStatus: true,
@@ -16,6 +17,19 @@ const activeOwner = (owner, subscriptionId) => owner?.accountStatus === 'active'
 const seatWhere = (ownerId, subscriptionId) => ({ ownerId, subscriptionId });
 const capacity = owner => owner.subscriptionSeatLimit - 1;
 const reply = (res, status, message, data) => res.status(status).json(formatApiResponse({ status, message, data }));
+const INVITATION_TTL_MS = 7 * 86_400_000;
+const expiresAt = seat => new Date(seat.invitedAt.getTime() + INVITATION_TTL_MS);
+const invitationCutoff = now => new Date(now.getTime() - INVITATION_TTL_MS);
+export const reservedSeatFilter = (now = new Date()) => ({
+  OR: [{ acceptedAt: { not: null } }, { invitedAt: { gt: invitationCutoff(now) } }],
+});
+
+// A linked paid plan remains a conflict until billing confirms it ended.
+// Crossing the cached renewal date alone doesn't mean it was canceled.
+const hasPersonalPlan = (account, now) =>
+  !!studyPlan(account.subscriptionTier?.replace(/_monthly$/, '')) &&
+  (Boolean(account.stripeSubscriptionId) || account.accessExpiresAt == null || account.accessExpiresAt > now);
+const invitationNotFound = [404, 'Invitation not found for this verified email'];
 
 async function seatHasAccess(db, seat) {
   if (!seat?.acceptedAt || !activeOwner(seat.owner, seat.subscriptionId)) return false;
@@ -49,15 +63,19 @@ export async function listSeats(req, res, next) {
       where: { id: req.user.id }, select: { ...ownerFields, emailVerified: true },
     });
     if (account?.accountStatus !== 'active') return reply(res, 403, 'Account unavailable');
+    const now = new Date();
     const owner = activeOwner(account, account.stripeSubscriptionId);
     const [members, current, invitations] = await Promise.all([
       owner ? prisma.subscriptionSeat.findMany({
-        where: seatWhere(account.id, account.stripeSubscriptionId),
+        where: { ...seatWhere(account.id, account.stripeSubscriptionId), ...reservedSeatFilter(now) },
         orderBy: bySeniority, select: { id: true, email: true, acceptedAt: true },
       }) : [],
       prisma.subscriptionSeat.findUnique({ where: { memberId: account.id }, include: { owner: { select: ownerFields } } }),
       account.emailVerified ? prisma.subscriptionSeat.findMany({
-        where: { email: account.email.toLowerCase(), memberId: null },
+        where: {
+          email: account.email.toLowerCase(), memberId: null, invitedAt: { gt: invitationCutoff(now) },
+          OR: [{ invitedUserId: null }, { invitedUserId: account.id }],
+        },
         include: { owner: { select: ownerFields } }, orderBy: { invitedAt: 'desc' },
       }) : [],
     ]);
@@ -65,8 +83,11 @@ export async function listSeats(req, res, next) {
       limit: owner ? account.subscriptionSeatLimit : 0,
       members: members.map((member, index) => ({ ...member, withinLimit: index < capacity(account) })),
       membership: current ? { id: current.id, ownerName: ownerName(current.owner), active: await seatHasAccess(prisma, current) } : null,
+      personalPlanBlocksAcceptance: hasPersonalPlan(account, now),
       invitations: invitations.filter(seat => activeOwner(seat.owner, seat.subscriptionId))
-        .map(seat => ({ id: seat.id, ownerName: ownerName(seat.owner), plan: seat.owner.subscriptionTier })),
+        .map(seat => ({
+          id: seat.id, ownerName: ownerName(seat.owner), plan: seat.owner.subscriptionTier, expiresAt: expiresAt(seat),
+        })),
     });
   } catch (error) {
     next(error);
@@ -81,13 +102,14 @@ const appUrl = () => (process.env.FRONTEND_URL || process.env.CLIENT_URL || 'htt
 
 // Notify an invitee on every channel we have. The invitation row is already
 // committed, so a socket or email outage must never fail the owner's request.
-export async function notifyPlanInvitation({ email, inviteId, owner }) {
+export async function notifyPlanInvitation({ email, inviteId, owner, invitedUserId, expiration }) {
   const ownerLabel = ownerName(owner) || owner.username || 'A plan owner';
   const planLabel = planName(owner.subscriptionTier);
   const inviteUrl = `${appUrl()}/sower/invite?invite=${encodeURIComponent(inviteId)}`;
   const notifyExistingUser = async () => {
     const invitee = await prisma.systemUser.findUnique({
-      where: { email }, select: { id: true, emailVerified: true, accountStatus: true },
+      where: { email, ...(invitedUserId && { id: invitedUserId }) },
+      select: { id: true, emailVerified: true, accountStatus: true },
     });
     if (invitee?.emailVerified && invitee.accountStatus === 'active') {
       const notification = {
@@ -104,7 +126,9 @@ export async function notifyPlanInvitation({ email, inviteId, owner }) {
       };
       // Always send to mobile tokens: a connected browser or another device
       // does not tell us whether this phone is running the app.
-      const push = sendToUsers([invitee.id], { ...notification, platforms: ['ios', 'android'] });
+      const ttlSeconds = Math.floor((expiration.getTime() - Date.now()) / 1000);
+      if (ttlSeconds <= 0) return;
+      const push = sendToUsers([invitee.id], { ...notification, platforms: ['ios', 'android'], ttlSeconds });
       try {
         emitToUser(invitee.id, REALTIME_EVENTS.notificationNew, notification);
       } finally {
@@ -114,7 +138,7 @@ export async function notifyPlanInvitation({ email, inviteId, owner }) {
   };
   const queueEmail = async () => {
     const template = await emailTemplates.planInvitation({
-      ownerName: ownerLabel, planName: planLabel, inviteUrl,
+      ownerName: ownerLabel, planName: planLabel, inviteUrl, expiresAt: expiration,
     });
     await prisma.message.create({
       data: {
@@ -143,10 +167,16 @@ export async function changeSeats(req, res, next) {
   try {
     let changedUserIds = [];
     const result = await prisma.$transaction(async tx => {
-      const seat = action === 'invite' ? null : await tx.subscriptionSeat.findUnique({ where: { id } });
-      if (action !== 'invite' && !seat) return [404, 'Plan member not found'];
+      let seat = action === 'invite' ? null : await tx.subscriptionSeat.findUnique({ where: { id } });
+      if (action !== 'invite' && !seat) return action === 'accept' ? invitationNotFound : [404, 'Plan member not found'];
       const ownerId = seat?.ownerId ?? req.user.id;
-      await tx.$queryRaw`SELECT id FROM system_users WHERE id = ${ownerId} FOR UPDATE`;
+      if (action === 'accept') {
+        await tx.$queryRaw`SELECT id FROM system_users WHERE id IN (${ownerId}, ${req.user.id}) ORDER BY id FOR UPDATE`;
+        seat = await tx.subscriptionSeat.findUnique({ where: { id } });
+        if (!seat) return invitationNotFound;
+      } else {
+        await tx.$queryRaw`SELECT id FROM system_users WHERE id = ${ownerId} FOR UPDATE`;
+      }
       const owner = await tx.systemUser.findUnique({ where: { id: ownerId }, select: ownerFields });
       if (action === 'remove') {
         if (seat.ownerId !== req.user.id && seat.memberId !== req.user.id) return [404, 'Plan member not found'];
@@ -154,15 +184,16 @@ export async function changeSeats(req, res, next) {
         await tx.subscriptionSeat.deleteMany({ where: { id, OR: [{ ownerId: req.user.id }, { memberId: req.user.id }] } });
         return [200, 'Plan member removed'];
       }
+      const now = new Date();
       const subscriptionId = seat?.subscriptionId ?? owner?.stripeSubscriptionId;
-      if (!activeOwner(owner, subscriptionId)) return [409, 'This membership plan is not active'];
       const where = seatWhere(ownerId, subscriptionId);
       if (action === 'invite') {
+        if (!activeOwner(owner, subscriptionId)) return [409, 'This membership plan is not active'];
         if (email === owner.email.toLowerCase()) return [400, 'The plan owner already has a seat'];
         const existing = await tx.subscriptionSeat.findUnique({ where: { subscriptionId_email: { subscriptionId, email } } });
         if (existing?.acceptedAt) return [409, 'This person is already a member of this plan'];
-        const invitee = await tx.systemUser.findFirst({
-          where: { email: { equals: email, mode: 'insensitive' } },
+        const invitee = await tx.systemUser.findUnique({
+          where: { email },
           select: { id: true, emailVerified: true, accountStatus: true },
         });
         if (invitee && invitee.id === owner.id) return [400, 'The plan owner already has a seat'];
@@ -179,26 +210,42 @@ export async function changeSeats(req, res, next) {
           }
           account = invitee.emailVerified ? 'active' : 'unverified';
         }
-        if (existing) {
-          return [200, 'Invitation already pending. We sent it again.', { id: existing.id, accepted: false, account }];
+        if (existing && expiresAt(existing) > now) {
+          if (existing.invitedUserId && existing.invitedUserId !== invitee?.id) {
+            return [409, 'Cancel the previous invitation before sending a new one to this address'];
+          }
+          return [200, 'Invitation already pending. We sent it again.', {
+            id: existing.id, accepted: false, account, expiresAt: expiresAt(existing),
+          }, existing.invitedUserId];
         }
-        if (await tx.subscriptionSeat.count({ where }) >= capacity(owner)) return [409, 'No seats are available'];
-        const invite = await tx.subscriptionSeat.create({ data: { ...where, email } });
+        if (await tx.subscriptionSeat.count({ where: { ...where, ...reservedSeatFilter(now) } }) >= capacity(owner)) {
+          return [409, 'No seats are available'];
+        }
+        if (existing) await tx.subscriptionSeat.delete({ where: { id: existing.id } });
+        const invite = await tx.subscriptionSeat.create({
+          data: { ...where, email, invitedAt: now, invitedUserId: invitee?.id ?? null },
+        });
         const message = account === 'none'
           ? 'Invitation sent. They will need to create an account with this email.'
           : account === 'unverified'
             ? 'Invitation sent. They need to verify their email before accepting.'
             : 'Invitation sent.';
-        return [200, message, { id: invite.id, accepted: false, account }];
+        return [200, message, { id: invite.id, accepted: false, account, expiresAt: expiresAt(invite) }, invite.invitedUserId];
       }
 
       const account = await tx.systemUser.findUnique({
-        where: { id: req.user.id }, select: { email: true, emailVerified: true, accountStatus: true },
+        where: { id: req.user.id }, select: { ...ownerFields, emailVerified: true },
       });
-      if (!account?.emailVerified || account.accountStatus !== 'active' || seat.email !== account.email.toLowerCase()) {
-        return [404, 'Invitation not found for this verified email'];
+      if (!account?.emailVerified || account.accountStatus !== 'active' || seat.email !== account.email.toLowerCase() ||
+          (seat.invitedUserId && seat.invitedUserId !== req.user.id)) {
+        return invitationNotFound;
       }
       if (seat.memberId === req.user.id) return [200, 'Invitation already accepted'];
+      if (expiresAt(seat) <= now) return [410, 'This invitation has expired. Ask the plan owner for a new invitation.'];
+      if (!activeOwner(owner, subscriptionId)) return [409, 'This membership plan is not active'];
+      if (hasPersonalPlan(account, now)) {
+        return [409, 'Your current paid plan must end before you can accept this invitation. Manage it in billing.'];
+      }
       if (seat.memberId || await tx.subscriptionSeat.count({ where: { ...where, acceptedAt: { not: null } } }) >= capacity(owner)) {
         return [409, 'No seats are available'];
       }
@@ -206,14 +253,15 @@ export async function changeSeats(req, res, next) {
         where: { memberId: req.user.id }, include: { owner: { select: ownerFields } },
       });
       if (await seatHasAccess(tx, previous)) return [409, 'Leave your current plan before joining another'];
-      if (previous) await tx.subscriptionSeat.delete({ where: { id: previous.id } });
+      if (previous) await tx.subscriptionSeat.deleteMany({ where: { id: previous.id, memberId: req.user.id } });
       const updated = await tx.subscriptionSeat.updateMany({
-        where: { id, memberId: null }, data: { memberId: req.user.id, acceptedAt: new Date() },
+        where: { id, memberId: null, invitedAt: { gt: invitationCutoff(now) } },
+        data: { memberId: req.user.id, acceptedAt: now },
       });
       if (updated.count === 1) changedUserIds = [req.user.id, ownerId, previous?.ownerId].filter(Boolean);
       return updated.count === 1 ? [200, 'Invitation accepted'] : [409, 'Invitation is no longer available'];
     });
-    const [status, message, data] = result;
+    const [status, message, data, invitedUserId] = result;
     if (status === 200 && changedUserIds.length) {
       const payload = { reason: action === 'accept' ? 'membership-accepted' : 'membership-removed' };
       for (const userId of new Set(changedUserIds)) {
@@ -226,7 +274,7 @@ export async function changeSeats(req, res, next) {
         where: { id: req.user.id },
         select: { firstName: true, lastName: true, username: true, subscriptionTier: true },
       });
-      if (owner) await notifyPlanInvitation({ email, inviteId: data.id, owner });
+      if (owner) await notifyPlanInvitation({ email, inviteId: data.id, owner, invitedUserId, expiration: data.expiresAt });
     }
     return reply(res, status, message, data);
   } catch (error) {

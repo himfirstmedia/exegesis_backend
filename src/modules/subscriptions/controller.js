@@ -8,7 +8,7 @@ import {
   billingPlanItem, isPublishedPlan, isRetiredSowerTier, matchesStudyPrice, studyPlan, studySeatLimit,
 } from './planPolicy.js';
 import { verifiedMonthlyPrice } from './monthlyPrice.js';
-import { getSeatEntitlement } from './seats.js';
+import { getSeatEntitlement, reservedSeatFilter } from './seats.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 10000 });
 const FRONTEND_URL =
@@ -147,7 +147,9 @@ export const changeAdditionalMembers = async (req, res, next) => {
         return { status: 403, message: 'Only the Family or Group plan owner can change additional members' };
       }
       const limit = plan.includedMembers + extraMembers;
-      if (await tx.subscriptionSeat.count({ where: { ownerId: id, subscriptionId: owner.stripeSubscriptionId } }) >= limit) {
+      if (await tx.subscriptionSeat.count({
+        where: { ownerId: id, subscriptionId: owner.stripeSubscriptionId, ...reservedSeatFilter() },
+      }) >= limit) {
         return { status: 409, message: 'Remove members or pending invitations before reducing the seat count' };
       }
       const prices = await verifiedStudyPrices(tier);
@@ -903,7 +905,8 @@ export const getSubscriptionStatus = async (req, res) => {
       /* non-fatal */
     }
 
-    const membership = user.accountStatus === 'active' && user.subscriptionTier === 'free'
+    const ownAccessExpired = user.accessExpiresAt != null && new Date(user.accessExpiresAt) <= new Date();
+    const membership = user.accountStatus === 'active' && (user.subscriptionTier === 'free' || ownAccessExpired)
       ? await getSeatEntitlement(req.user.id) : null;
     return res.json(
       formatApiResponse({

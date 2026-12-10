@@ -1,4 +1,9 @@
-jest.mock('../config/db.js', () => ({ prisma: { systemUser: { findUnique: jest.fn() }, subscriptionSeat: { findUnique: jest.fn().mockResolvedValue(null) } } }));
+jest.mock('../config/db.js', () => ({
+  prisma: {
+    systemUser: { findUnique: jest.fn() },
+    subscriptionSeat: { findUnique: jest.fn().mockResolvedValue(null), findMany: jest.fn() },
+  },
+}));
 import { prisma } from '../config/db.js';
 import { requireTier, checkTier } from './gating.middleware.js';
 const response = () => { const res = { status: jest.fn(), json: jest.fn() }; res.status.mockReturnValue(res); return res; };
@@ -34,4 +39,20 @@ test('retired monthly tiers grant no paid access', async () => {
   await requireTier('individual')({ user: { id: 'u' } }, res, next);
   expect(res.status).toHaveBeenCalledWith(403);
   expect(next).not.toHaveBeenCalled();
+});
+
+test('a newly accepted seat grants access after an old Individual entitlement expires', async () => {
+  prisma.systemUser.findUnique.mockResolvedValue({ subscriptionTier: 'individual_monthly', accessExpiresAt: new Date(0) });
+  prisma.subscriptionSeat.findUnique.mockResolvedValueOnce({
+    id: 'seat', ownerId: 'owner', subscriptionId: 'sub', acceptedAt: new Date(),
+    owner: {
+      accountStatus: 'active', stripeSubscriptionId: 'sub', subscriptionTier: 'family_monthly',
+      subscriptionSeatLimit: 5, accessExpiresAt: new Date(Date.now() + 60_000),
+    },
+  });
+  prisma.subscriptionSeat.findMany.mockResolvedValueOnce([{ id: 'seat' }]);
+
+  const next = jest.fn();
+  await requireTier('individual')({ user: { id: 'u' } }, response(), next);
+  expect(next).toHaveBeenCalledTimes(1);
 });

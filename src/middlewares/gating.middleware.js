@@ -15,9 +15,12 @@ const currentAccess = async (id, minimumTier) => {
   const user = await prisma.systemUser.findUnique({
     where: { id }, select: { subscriptionTier: true, accessExpiresAt: true },
   });
-  if (!user || !(user.subscriptionTier === 'free' || isRetiredSowerTier(user.subscriptionTier))) return user;
+  if (!user) return user;
+  const free = user.subscriptionTier === 'free' || isRetiredSowerTier(user.subscriptionTier);
+  const expired = user.accessExpiresAt != null && new Date(user.accessExpiresAt) <= new Date();
+  if (!free && !expired) return user;
   return (TIER_ORDER[minimumTier] > 0 && await getSeatEntitlement(id)) ||
-    { subscriptionTier: 'free', accessExpiresAt: null };
+    (free ? { subscriptionTier: 'free', accessExpiresAt: null } : user);
 };
 
 export const requireTier = (minimumTier) => {

@@ -221,7 +221,7 @@ export const emailTemplates = {
   // Plan invitations are transactional and intentionally English-only for now:
   // adding strings to `emailCopy` would change the published email-pack
   // revision and make every other transactional email fall back to English.
-  planInvitation: async ({ ownerName, planName, inviteUrl }) => {
+  planInvitation: async ({ ownerName, planName, inviteUrl, expiresAt }) => {
     const copy = {
       subject: "{{ownerName}} invited you to the {{planName}} plan on Exegesis",
       title: "Join the {{planName}} plan",
@@ -229,7 +229,7 @@ export const emailTemplates = {
       greeting: "Hello,",
       body: "{{ownerName}} invited you to join their {{planName}} plan on Exegesis Project. As a member, you get your own account and a private journal.",
       button: "Accept invitation",
-      note: "Sign in with this email address to accept. If you weren’t expecting this invitation, you can ignore this email.",
+      note: "Only the account with this verified email address can accept. If you weren’t expecting this invitation, you can ignore this email.",
     };
     const t = text => text;
     const te = escapeHtml;
@@ -240,7 +240,9 @@ export const emailTemplates = {
         paragraph(te(copy.greeting)) +
         paragraph(fillHtml(te(copy.body), { ownerName, planName })) +
         button(copy.button, inviteUrl) +
-        note(te(copy.note))),
+        note(te(`${copy.note} This invitation expires on ${new Intl.DateTimeFormat("en", {
+          dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+        }).format(expiresAt)} UTC.`))),
     };
   },
 };

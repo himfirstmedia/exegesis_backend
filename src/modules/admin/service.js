@@ -262,6 +262,7 @@ export const updateUser = async (data, adminId) => {
         };
       }
       updateData.email = newEmail;
+      updateData.emailVerified = false;
     }
   }
   if (roleName) {

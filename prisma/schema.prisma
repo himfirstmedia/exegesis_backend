@@ -48,6 +48,7 @@ model SystemUser {
   subscriptionSeatLimit        Int                @default(0) @map("subscription_seat_limit")
   ownedSubscriptionSeats       SubscriptionSeat[] @relation("SubscriptionSeatOwner")
   subscriptionSeat             SubscriptionSeat?  @relation("SubscriptionSeatMember")
+  subscriptionInvitations      SubscriptionSeat[] @relation("SubscriptionSeatInvitee")
   legacySowerSlot              Int?               @map("legacy_sower_slot")
   supporterBadgeText           String?            @map("supporter_badge_text")
   createdOn                    DateTime           @default(now()) @map("created_on")
@@ -84,14 +85,17 @@ model SubscriptionSeat {
   ownerId        String     @map("owner_id")
   subscriptionId String     @map("subscription_id")
   email          String
+  invitedUserId  String?    @map("invited_user_id")
   memberId       String?    @unique @map("member_id")
   invitedAt      DateTime   @default(now()) @map("invited_at")
   acceptedAt     DateTime?  @map("accepted_at")
   owner          SystemUser  @relation("SubscriptionSeatOwner", fields: [ownerId], references: [id], onDelete: Cascade)
   member         SystemUser? @relation("SubscriptionSeatMember", fields: [memberId], references: [id], onDelete: Cascade)
+  invitee        SystemUser? @relation("SubscriptionSeatInvitee", fields: [invitedUserId], references: [id], onDelete: Cascade)
 
   @@unique([subscriptionId, email])
   @@index([email])
+  @@index([invitedUserId])
   @@map("subscription_seats")
 }
 

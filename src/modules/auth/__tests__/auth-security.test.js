@@ -12,6 +12,7 @@ jest.mock("../../../config/db.js", () => ({
     $queryRaw: jest.fn(),
     systemUser: {
       findFirst: jest.fn(),
+      findUnique: jest.fn(),
       create: jest.fn(),
       update: jest.fn(),
     },
@@ -35,7 +36,7 @@ jest.mock("../../../services/objectStorage.js", () => ({
 }));
 
 const { prisma } = require("../../../config/db.js");
-const { register, setPassword, verifyCode, checkEmailAvailability } = require("../service.js");
+const { register, setPassword, verifyCode, checkEmailAvailability, updateCurrentUser } = require("../service.js");
 const {
   generatePasswordSetProof,
   verifyPasswordSetProof,
@@ -60,18 +61,18 @@ const existingUser = {
 describe("onboarding email availability", () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    prisma.$queryRaw.mockResolvedValue([]);
+    prisma.systemUser.findFirst.mockResolvedValue(null);
   });
 
   test("normalizes the email and reports an existing account", async () => {
-    prisma.$queryRaw.mockResolvedValue([{ present: 1 }]);
+    prisma.systemUser.findFirst.mockResolvedValue({ emailVerified: true });
 
     const result = await checkEmailAvailability({ email: " Read_Er@Example.COM " });
 
-    const [sql, email] = prisma.$queryRaw.mock.calls[0];
-    expect(sql.join("?")).toContain("WHERE lower(email) = ?");
-    expect(email).toBe("read_er@example.com");
-    expect(result).toMatchObject({ status: 200, data: { available: false } });
+    expect(prisma.systemUser.findFirst).toHaveBeenCalledWith({
+      where: { email: "read_er@example.com" }, select: { emailVerified: true },
+    });
+    expect(result).toMatchObject({ status: 200, data: { available: false, verified: true } });
   });
 
   test("reports a new email without creating an account", async () => {
@@ -85,7 +86,7 @@ describe("onboarding email availability", () => {
     const result = await checkEmailAvailability({ email: "not-an-email" });
 
     expect(result.status).toBe(400);
-    expect(prisma.$queryRaw).not.toHaveBeenCalled();
+    expect(prisma.systemUser.findFirst).not.toHaveBeenCalled();
   });
 });
 
@@ -283,6 +284,32 @@ describe("verify-code issues a password-set proof", () => {
 
     expect(result.status).toBe(200);
     expect(result.data?.passwordSetProof).toEqual(expect.any(String));
+  });
+
+  test("does not verify a different address if the account email changed during verification", async () => {
+    prisma.systemUser.update.mockRejectedValueOnce(Object.assign(new Error("Record not found"), { code: "P2025" }));
+
+    const result = await verifyCode({ email: existingUser.email, code: "123456" });
+
+    expect(prisma.systemUser.update).toHaveBeenCalledWith({
+      where: { id: existingUser.id, email: existingUser.email }, data: { emailVerified: true },
+    });
+    expect(result.status).toBe(400);
+    expect(result.data?.passwordSetProof).toBeUndefined();
+  });
+});
+
+test("changing the profile email requires verification of the new address", async () => {
+  prisma.systemUser.findUnique.mockResolvedValueOnce({ ...existingUser, emailVerified: true });
+  prisma.systemUser.findFirst.mockResolvedValueOnce(null);
+  prisma.systemUser.update.mockResolvedValueOnce({});
+
+  const result = await updateCurrentUser(existingUser.id, { email: " New@Example.com " });
+
+  expect(result.status).toBe(200);
+  expect(prisma.systemUser.update).toHaveBeenLastCalledWith({
+    where: { id: existingUser.id },
+    data: expect.objectContaining({ email: "new@example.com", emailVerified: false }),
   });
 });
 
