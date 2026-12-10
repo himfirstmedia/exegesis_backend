@@ -141,6 +141,7 @@ export async function changeSeats(req, res, next) {
     return reply(res, 400, 'Invalid plan member request');
   }
   try {
+    let changedUserIds = [];
     const result = await prisma.$transaction(async tx => {
       const seat = action === 'invite' ? null : await tx.subscriptionSeat.findUnique({ where: { id } });
       if (action !== 'invite' && !seat) return [404, 'Plan member not found'];
@@ -149,6 +150,7 @@ export async function changeSeats(req, res, next) {
       const owner = await tx.systemUser.findUnique({ where: { id: ownerId }, select: ownerFields });
       if (action === 'remove') {
         if (seat.ownerId !== req.user.id && seat.memberId !== req.user.id) return [404, 'Plan member not found'];
+        changedUserIds = [seat.memberId, seat.ownerId].filter(Boolean);
         await tx.subscriptionSeat.deleteMany({ where: { id, OR: [{ ownerId: req.user.id }, { memberId: req.user.id }] } });
         return [200, 'Plan member removed'];
       }
@@ -182,9 +184,17 @@ export async function changeSeats(req, res, next) {
       const updated = await tx.subscriptionSeat.updateMany({
         where: { id, memberId: null }, data: { memberId: req.user.id, acceptedAt: new Date() },
       });
+      if (updated.count === 1) changedUserIds = [req.user.id, ownerId, previous?.ownerId].filter(Boolean);
       return updated.count === 1 ? [200, 'Invitation accepted'] : [409, 'Invitation is no longer available'];
     });
     const [status, message, data] = result;
+    if (status === 200 && changedUserIds.length) {
+      const payload = { reason: action === 'accept' ? 'membership-accepted' : 'membership-removed' };
+      for (const userId of new Set(changedUserIds)) {
+        try { emitToUser(userId, REALTIME_EVENTS.subscriptionChanged, payload); }
+        catch (error) { console.warn('[PlanMembership] Realtime refresh failed:', error.message); }
+      }
+    }
     if (action === 'invite' && status === 200 && message === 'Invitation created' && data?.id) {
       const owner = await prisma.systemUser.findUnique({
         where: { id: req.user.id },

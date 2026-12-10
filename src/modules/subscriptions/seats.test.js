@@ -1,4 +1,4 @@
-import { getSeatEntitlement, notifyPlanInvitation } from './seats.js';
+import { changeSeats, getSeatEntitlement, notifyPlanInvitation } from './seats.js';
 import { prisma } from '../../config/db.js';
 import { emitToUser, REALTIME_EVENTS } from '../../realtime/index.js';
 import { emailTemplates } from '../../utils/emailTemplates.js';
@@ -6,8 +6,13 @@ import { sendToUsers } from '../push/service.js';
 
 jest.mock('../../config/db.js', () => ({
   prisma: {
-    subscriptionSeat: { findUnique: jest.fn(), findMany: jest.fn() },
+    subscriptionSeat: {
+      findUnique: jest.fn(), findMany: jest.fn(), findFirst: jest.fn(), count: jest.fn(),
+      create: jest.fn(), updateMany: jest.fn(), deleteMany: jest.fn(), delete: jest.fn(),
+    },
     systemUser: { findUnique: jest.fn() },
+    $transaction: jest.fn(),
+    $queryRaw: jest.fn(),
     message: { create: jest.fn() },
   },
 }));
@@ -125,4 +130,80 @@ test('a socket outage never fails the invitation email', async () => {
 
   expect(prisma.message.create).toHaveBeenCalled();
   expect(sendToUsers).toHaveBeenCalledTimes(1);
+});
+
+const response = () => ({ status: jest.fn().mockReturnThis(), json: jest.fn() });
+const runTransaction = () => prisma.$transaction.mockImplementation(async callback => callback(prisma));
+
+test('broadcasts a subscription refresh to member and owner when an invitation is accepted', async () => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockImplementation(async ({ where }) => {
+    if (where.id === 'seat-1') return seat({ memberId: null });
+    return null;
+  });
+  prisma.systemUser.findUnique.mockImplementation(async ({ where }) => {
+    if (where.id === 'owner') return owner;
+    if (where.id === 'member') return { email: 'member@example.com', emailVerified: true, accountStatus: 'active' };
+    return null;
+  });
+  prisma.subscriptionSeat.count.mockResolvedValue(0);
+  prisma.subscriptionSeat.updateMany.mockResolvedValue({ count: 1 });
+
+  const res = response();
+  await changeSeats({ user: { id: 'member' }, body: { action: 'accept', id: 'seat-1' } }, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(emitToUser).toHaveBeenCalledTimes(2);
+  expect(emitToUser).toHaveBeenCalledWith('member', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-accepted' });
+  expect(emitToUser).toHaveBeenCalledWith('owner', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-accepted' });
+});
+
+test('broadcasts a subscription refresh to member and owner when a member is removed', async () => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockResolvedValue(seat());
+  prisma.systemUser.findUnique.mockResolvedValue(owner);
+  prisma.subscriptionSeat.deleteMany.mockResolvedValue({ count: 1 });
+
+  const res = response();
+  await changeSeats({ user: { id: 'owner' }, body: { action: 'remove', id: 'seat-1' } }, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(emitToUser).toHaveBeenCalledTimes(2);
+  expect(emitToUser).toHaveBeenCalledWith('member', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-removed' });
+  expect(emitToUser).toHaveBeenCalledWith('owner', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-removed' });
+});
+
+test('broadcasts to the member and owner when a member leaves on their own', async () => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockResolvedValue(seat());
+  prisma.systemUser.findUnique.mockResolvedValue(owner);
+  prisma.subscriptionSeat.deleteMany.mockResolvedValue({ count: 1 });
+
+  const res = response();
+  await changeSeats({ user: { id: 'member' }, body: { action: 'remove', id: 'seat-1' } }, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(200);
+  expect(emitToUser).toHaveBeenCalledWith('member', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-removed' });
+  expect(emitToUser).toHaveBeenCalledWith('owner', REALTIME_EVENTS.subscriptionChanged, { reason: 'membership-removed' });
+});
+
+test('does not broadcast when the membership change fails', async () => {
+  runTransaction();
+  prisma.subscriptionSeat.findUnique.mockImplementation(async ({ where }) => {
+    if (where.id === 'seat-1') return seat({ memberId: null });
+    return null;
+  });
+  prisma.systemUser.findUnique.mockImplementation(async ({ where }) => {
+    if (where.id === 'owner') return owner;
+    if (where.id === 'member') return { email: 'member@example.com', emailVerified: true, accountStatus: 'active' };
+    return null;
+  });
+  prisma.subscriptionSeat.count.mockResolvedValue(0);
+  prisma.subscriptionSeat.updateMany.mockResolvedValue({ count: 0 });
+
+  const res = response();
+  await changeSeats({ user: { id: 'member' }, body: { action: 'accept', id: 'seat-1' } }, res, jest.fn());
+
+  expect(res.status).toHaveBeenCalledWith(409);
+  expect(emitToUser).not.toHaveBeenCalled();
 });

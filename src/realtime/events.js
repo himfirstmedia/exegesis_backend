@@ -14,6 +14,7 @@ export const REALTIME_EVENTS = {
   supportUnread: "support:unread",
   // Existing generic channel kept for the app's notification bridge.
   notificationNew: "notification:new",
+  subscriptionChanged: "subscription:changed",
 };
 
 export const userRoom = (userId) => `user:${String(userId)}`;
