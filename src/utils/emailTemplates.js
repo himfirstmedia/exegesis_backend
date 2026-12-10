@@ -228,7 +228,8 @@ export const emailTemplates = {
       preview: "{{ownerName}} invited you to the {{planName}} plan.",
       greeting: "Hello,",
       body: "{{ownerName}} invited you to join their {{planName}} plan on Exegesis Project. As a member, you get your own account and a private journal.",
-      button: "Accept invitation",
+      button: "Open your invitation",
+      gettingStarted: "New to Exegesis? Open the invitation, create a free account with this email address, and verify it. You can accept on the web or download the app from the invitation page. If you install the app first, reopen this email link after installing.",
       note: "Only the account with this verified email address can accept. If you weren’t expecting this invitation, you can ignore this email.",
     };
     const t = text => text;
@@ -240,6 +241,7 @@ export const emailTemplates = {
         paragraph(te(copy.greeting)) +
         paragraph(fillHtml(te(copy.body), { ownerName, planName })) +
         button(copy.button, inviteUrl) +
+        paragraph(te(copy.gettingStarted)) +
         note(te(`${copy.note} This invitation expires on ${new Intl.DateTimeFormat("en", {
           dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
         }).format(expiresAt)} UTC.`))),
