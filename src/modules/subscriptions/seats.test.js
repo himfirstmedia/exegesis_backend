@@ -50,6 +50,14 @@ test('returns inherited access for an accepted seat inside the paid capacity', a
   });
 });
 
+test('annual family membership inherits the same paid access and owner expiry', async () => {
+  prisma.subscriptionSeat.findUnique.mockResolvedValue(seat({ owner: { ...owner, subscriptionTier: 'family' } }));
+  prisma.subscriptionSeat.findMany.mockResolvedValue([{ id: 'seat-1' }]);
+  await expect(getSeatEntitlement('member')).resolves.toEqual({
+    subscriptionTier: 'family', accessExpiresAt: future,
+  });
+});
+
 test('ignores pending, expired, cancelled, and over-capacity seats', async () => {
   prisma.subscriptionSeat.findUnique.mockResolvedValue(seat({ acceptedAt: null }));
   await expect(getSeatEntitlement('member')).resolves.toBeNull();

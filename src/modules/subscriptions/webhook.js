@@ -1,6 +1,7 @@
 import Stripe from "stripe";
+import { stripeValue } from './stripeEnvironment.js';
 import { prisma } from "../../config/db.js";
-import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit } from './planPolicy.js';
+import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit, studyTierId } from './planPolicy.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -62,8 +63,8 @@ const resolveTierFromPriceId = async (priceId, interval) => {
     where: { stripePriceId: priceId },
   });
   if (tier) return tier.id;
-  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => process.env[basePriceKey(id)] === priceId);
-  if (configuredStudyTier && interval === 'month') return `${configuredStudyTier}_monthly`;
+  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => ['month', 'year'].includes(interval) && stripeValue(basePriceKey(id, interval)) === priceId);
+  if (configuredStudyTier) return studyTierId(configuredStudyTier, interval);
 
   try {
     const price = await stripe.prices.retrieve(priceId, {
@@ -98,7 +99,7 @@ export const handleStripeWebhook = async (req, res) => {
     event = stripe.webhooks.constructEvent(
       req.body,
       sig,
-      process.env.STRIPE_WEBHOOK_SECRET,
+      stripeValue('STRIPE_WEBHOOK_SECRET'),
     );
   } catch (err) {
     console.error(
@@ -190,7 +191,7 @@ export const handleStripeWebhook = async (req, res) => {
         }
         if (studyPlan(tier)) {
           const price = billingPlanItem(paidSubscription)?.price;
-          if (!matchesStudyPrice(price, studyPlan(tier).price) ||
+          if (!matchesStudyPrice(price, studyPlan(tier, billingInterval)?.price, billingInterval) ||
               await resolveTierFromPriceId(price?.id, price?.recurring?.interval) !== newTierId ||
               !['active', 'trialing'].includes(paidSubscription.status) || !periodEnd) break;
         }
@@ -346,7 +347,7 @@ export const handleStripeWebhook = async (req, res) => {
         if (isRetiredSowerTier(newTierId)) break;
         const periodEnd = getSubscriptionPeriodEnd(current);
         const base = newTierId.replace(/_monthly$/, '');
-        if (studyPlan(base) && (!periodEnd || !matchesStudyPrice(price, studyPlan(base).price))) break;
+        if (studyPlan(base) && (!periodEnd || !matchesStudyPrice(price, studyPlan(base, interval)?.price, interval))) break;
 
         const currentOrder = TIER_ORDER[user.subscriptionTier] ?? 0;
         const newOrder = TIER_ORDER[newTierId] ?? 0;

@@ -3,7 +3,7 @@ import { formatApiResponse } from '../../utils/helpers.js';
 import { emailTemplates } from '../../utils/emailTemplates.js';
 import { emitToUser, REALTIME_EVENTS } from '../../realtime/index.js';
 import { sendToUsers } from '../push/service.js';
-import { studyPlan } from './planPolicy.js';
+import { studyPlan, tierInterval } from './planPolicy.js';
 
 const ownerFields = {
   id: true, email: true, firstName: true, lastName: true, accountStatus: true,
@@ -12,7 +12,7 @@ const ownerFields = {
 const bySeniority = [{ acceptedAt: { sort: 'asc', nulls: 'last' } }, { invitedAt: 'asc' }, { id: 'asc' }];
 const activeOwner = (owner, subscriptionId) => owner?.accountStatus === 'active' &&
   owner.stripeSubscriptionId === subscriptionId && !!subscriptionId &&
-  ['family_monthly', 'group_monthly'].includes(owner.subscriptionTier) &&
+   ['family_monthly', 'group_monthly', 'family', 'group'].includes(owner.subscriptionTier) &&
   owner.subscriptionSeatLimit > 1 && new Date(owner.accessExpiresAt) > new Date();
 const seatWhere = (ownerId, subscriptionId) => ({ ownerId, subscriptionId });
 const capacity = owner => owner.subscriptionSeatLimit - 1;
@@ -81,6 +81,7 @@ export async function listSeats(req, res, next) {
     ]);
     return reply(res, 200, 'Plan members retrieved', {
       limit: owner ? account.subscriptionSeatLimit : 0,
+      billingInterval: tierInterval(account.subscriptionTier),
       members: members.map((member, index) => ({ ...member, withinLimit: index < capacity(account) })),
       membership: current ? { id: current.id, ownerName: ownerName(current.owner), active: await seatHasAccess(prisma, current) } : null,
       personalPlanBlocksAcceptance: hasPersonalPlan(account, now),

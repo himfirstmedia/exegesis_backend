@@ -1138,7 +1138,7 @@ export const updateUserSubscription = async (req, res) => {
       }));
     }
     if (subscriptionTier !== user.subscriptionTier &&
-        !["free", "individual_monthly", "family_monthly", "group_monthly"].includes(subscriptionTier)) {
+        !["free", "individual_monthly", "family_monthly", "group_monthly", "individual", "family", "group"].includes(subscriptionTier)) {
       return res.status(400).json(formatApiResponse({ status: 400, message: "Invalid or retired subscription tier" }));
     }
 

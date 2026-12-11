@@ -5,9 +5,10 @@ import { formatApiResponse } from "../../utils/helpers.js";
 import { normalizeLanguage, translateMany } from "../../utils/translator.js";
 import {
   MAX_EXTRA_MEMBERS, MONTHLY_PLAN_CENTS, STUDY_PLANS, STUDY_TIER_ORDER, basePriceKey, extraPriceId,
-  billingPlanItem, isPublishedPlan, isRetiredSowerTier, matchesStudyPrice, studyPlan, studySeatLimit,
+  billingPlanItem, isPublishedPlan, isRetiredSowerTier, matchesStudyPrice, studyPlan, studySeatLimit, studyTierId, tierInterval,
 } from './planPolicy.js';
 import { verifiedMonthlyPrice } from './monthlyPrice.js';
+import { hasModeStripeValue, stripeValue } from './stripeEnvironment.js';
 import { getSeatEntitlement, reservedSeatFilter } from './seats.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 10000 });
@@ -86,6 +87,7 @@ const MONTHLY_PRICE_ENV = {
 };
 
 const YEARLY_PRICE_ENV = {
+  ...Object.fromEntries(Object.keys(STUDY_PLANS).map(tier => [tier, basePriceKey(tier, 'year')])),
   legacy_sower: "STRIPE_LEGACY_SOWER_PRICE_ID",
   covenant_sower: "STRIPE_COVENANT_SOWER_PRICE_ID",
 };
@@ -93,42 +95,48 @@ const YEARLY_PRICE_ENV = {
 // ─── Resolve price ID ─────────────────────────────────────────────────────────
 
 const getPriceId = async (tier, interval) => {
-  if (interval !== 'month') return null;
+  if (!['month', 'year'].includes(interval)) return null;
   // 1. Try DB first (stripePriceId from SubscriptionTier table)
   const tierId = interval === "month" ? `${tier}_monthly` : tier;
   const tierRecord = await prisma.subscriptionTier.findUnique({
     where: { id: tierId },
   });
   if (tierRecord?.isActive === false) return null;
+  const envKey =
+    interval === "month" ? MONTHLY_PRICE_ENV[tier] : YEARLY_PRICE_ENV[tier];
+  // Mode-specific mappings must win over price IDs saved for the old account.
+  if (envKey && hasModeStripeValue(envKey)) return stripeValue(envKey) || null;
   if (tierRecord?.stripePriceId) return tierRecord.stripePriceId;
 
   // 2. Fallback to env var map
-  const envKey =
-    interval === "month" ? MONTHLY_PRICE_ENV[tier] : YEARLY_PRICE_ENV[tier];
-  return envKey ? process.env[envKey] : null;
+  return envKey ? stripeValue(envKey) : null;
 };
 
-async function verifiedStudyPrices(tier) {
-  const plan = studyPlan(tier);
-  const baseId = await getPriceId(tier, 'month');
-  const extraId = plan.extraPrice && extraPriceId(tier);
+async function verifiedStudyPrices(tier, interval = 'month') {
+  const plan = studyPlan(tier, interval);
+  if (!plan) return null;
+  const baseId = await getPriceId(tier, interval);
+  const extraId = plan.extraPrice && extraPriceId(tier, interval);
   if (!baseId || (plan.extraPrice && !extraId)) return null;
   const [base, extra] = await Promise.all([
     stripe.prices.retrieve(baseId, { expand: ['product'] }),
     extraId ? stripe.prices.retrieve(extraId, { expand: ['product'] }) : null,
   ]);
   const activeProduct = price => price?.product?.active === true && !price.product.deleted;
-  if (!matchesStudyPrice(base, plan.price) || !activeProduct(base) ||
-      (extraId && (!matchesStudyPrice(extra, plan.extraPrice) || !activeProduct(extra)))) return null;
+  if (!matchesStudyPrice(base, plan.price, interval) || !activeProduct(base) ||
+      (extraId && (!matchesStudyPrice(extra, plan.extraPrice, interval) || !activeProduct(extra))) ||
+      (interval === 'year' && (base.product.metadata?.tierId?.replace(/_monthly$/, '') !== tier ||
+        (extra && extra.product.metadata?.exegesisStudyPlan !== tier)))) return null;
   return { base, extra };
 }
 
 export const listStudyPlans = async (_req, res) => {
-  const plans = await Promise.all(Object.entries(STUDY_PLANS).map(async ([id, plan]) => {
-    const prices = await verifiedStudyPrices(id).catch(() => null);
-    return { id, ...plan, checkoutAvailable: !!prices };
+  const catalogue = async interval => Promise.all(Object.keys(STUDY_PLANS).map(async id => {
+    const prices = await verifiedStudyPrices(id, interval).catch(() => null);
+    return { id, ...studyPlan(id, interval), interval, currency: 'usd', checkoutAvailable: !!prices };
   }));
-  return res.json(formatApiResponse({ status: 200, data: { plans, maxExtraMembers: MAX_EXTRA_MEMBERS } }));
+  const [plans, annualPlans] = await Promise.all([catalogue('month'), catalogue('year')]);
+  return res.json(formatApiResponse({ status: 200, data: { plans, annualPlans, maxExtraMembers: MAX_EXTRA_MEMBERS } }));
 };
 
 export const changeAdditionalMembers = async (req, res, next) => {
@@ -142,7 +150,8 @@ export const changeAdditionalMembers = async (req, res, next) => {
       await tx.$queryRaw`SELECT id FROM system_users WHERE id = ${id} FOR UPDATE`;
       const owner = await tx.systemUser.findUnique({ where: { id } });
       const tier = owner && BASE_TIER(owner.subscriptionTier);
-      const plan = studyPlan(tier);
+      const interval = tierInterval(owner?.subscriptionTier);
+      const plan = studyPlan(tier, interval);
       if (!plan?.extraPrice || owner.accountStatus !== 'active' || !owner.stripeSubscriptionId) {
         return { status: 403, message: 'Only the Family or Group plan owner can change additional members' };
       }
@@ -152,7 +161,7 @@ export const changeAdditionalMembers = async (req, res, next) => {
       }) >= limit) {
         return { status: 409, message: 'Remove members or pending invitations before reducing the seat count' };
       }
-      const prices = await verifiedStudyPrices(tier);
+      const prices = await verifiedStudyPrices(tier, interval);
       if (!prices) return { status: 409, message: 'Plan pricing is being updated. Please try again later.' };
     const subscription = await stripe.subscriptions.retrieve(owner.stripeSubscriptionId, { expand: ['latest_invoice'] });
       if (!ACCESS_STATUSES.has(subscription.status) || !belongsToUser(subscription, id) ||
@@ -252,10 +261,13 @@ export const createCheckoutSession = async (req, res) => {
   try {
     const { tier, interval, extraMembers = 0, returnTo } = req.body;
     const userId = req.user.id;
-    if (interval !== undefined && interval !== 'month') {
+    if (interval !== undefined && !['month', 'year'].includes(interval)) {
       return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid billing interval' }));
     }
-    const billingInterval = 'month';
+    const billingInterval = interval ?? 'month';
+    if (billingInterval === 'year' && !studyPlan(tier)) {
+      return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid billing interval' }));
+    }
 
     if (typeof tier !== 'string' || (!Object.hasOwn(MONTHLY_PLAN_CENTS, tier) && !studyPlan(tier))) {
       return res.status(400).json(
@@ -265,7 +277,7 @@ export const createCheckoutSession = async (req, res) => {
         }),
       );
     }
-    const plan = studyPlan(tier);
+    const plan = studyPlan(tier, billingInterval);
     if (!Number.isInteger(extraMembers) || extraMembers < 0 || extraMembers > MAX_EXTRA_MEMBERS ||
         (extraMembers > 0 && !plan?.extraPrice)) {
       return res.status(400).json(formatApiResponse({ status: 400, message: 'Invalid additional member count' }));
@@ -278,7 +290,7 @@ export const createCheckoutSession = async (req, res) => {
         .json(formatApiResponse({ status: 404, message: "User not found" }));
     }
 
-    const studyPrices = plan ? await verifiedStudyPrices(tier).catch(() => null) : null;
+    const studyPrices = plan ? await verifiedStudyPrices(tier, billingInterval).catch(() => null) : null;
     if (plan && !studyPrices) {
       return res.status(409).json(formatApiResponse({ status: 409, message: 'Plan pricing is being updated. Please try again later.' }));
     }
@@ -345,7 +357,7 @@ export const createCheckoutSession = async (req, res) => {
           await prisma.systemUser.update({
             where: { id: userId },
             data: {
-              subscriptionTier: `${tier}_monthly`,
+              subscriptionTier: studyTierId(tier, billingInterval),
               stripeCustomerId: customerId,
               stripeSubscriptionId: currentSubscription.id,
               accessExpiresAt: periodEnd,
@@ -425,7 +437,7 @@ export const createCheckoutSession = async (req, res) => {
       if (await getActiveStripeSubscription(customerId, userId)) return null;
       const open = await stripe.checkout.sessions.list({ customer: customerId, status: 'open', limit: 100 });
       const matching = open.data.find(item => item.metadata?.userId === userId &&
-        item.metadata.tier === tier && item.metadata.extraMembers === String(extraMembers) &&
+        item.metadata.tier === tier && (item.metadata.interval ?? 'month') === billingInterval && item.metadata.extraMembers === String(extraMembers) &&
         item.success_url === sessionParams.success_url && item.cancel_url === sessionParams.cancel_url);
       if (matching?.url) return matching;
       for (const item of open.data) {
@@ -554,7 +566,8 @@ async function buildMonthlyTiers() {
     if (isRetiredSowerTier(baseId)) continue;
     const stored = await prisma.subscriptionTier.findUnique({ where: { id } });
     if (stored?.isActive === false) continue;
-    const priceId = stored?.stripePriceId || process.env[MONTHLY_PRICE_ENV[baseId]];
+    const envKey = MONTHLY_PRICE_ENV[baseId];
+    const priceId = hasModeStripeValue(envKey) ? stripeValue(envKey) : stored?.stripePriceId || stripeValue(envKey);
     if (!priceId) continue;
     try {
       const price = await verifiedMonthlyPrice(stripe, baseId, priceId);
@@ -645,22 +658,23 @@ export const listTiers = async (req, res) => {
     // The historical Legacy/Covenant Stripe prices may remain active for
     // billing-history reconciliation, but they are not a publishable catalogue.
     // Expose only Free Reader and the verified Individual/Family/Group plans.
-    const studyPlanTiers = await Promise.all(Object.entries(STUDY_PLANS).map(async ([id, plan]) => {
-      const prices = await verifiedStudyPrices(id).catch(() => null);
+    const studyPlanTiers = await Promise.all(Object.keys(STUDY_PLANS).flatMap(id => ['month', 'year'].map(async interval => {
+      const plan = studyPlan(id, interval);
+      const prices = await verifiedStudyPrices(id, interval).catch(() => null);
       if (!prices) return [];
       const name = id[0].toUpperCase() + id.slice(1);
       const common = {
-        currency: 'usd', interval: 'month', isActive: true,
+        currency: 'usd', interval, isActive: true,
         sortOrder: id === 'individual' ? 1 : id === 'family' ? 2 : 3,
         checkoutAvailable: false, source: 'stripe',
       };
       return [{
-        ...common, id: `${id}_monthly`, name, description: '', price: plan.price / 100,
+        ...common, id: studyTierId(id, interval), name, description: '', price: plan.price / 100,
         features: ['Bible Reading', 'Verse Explanations and Word Studies', 'Bible Reading Plans', 'Daily Verses and Devotionals', 'Journaling and Reflection'],
         stripePriceId: prices.base.id,
         stripeProductId: typeof prices.base.product === 'object' ? prices.base.product.id : prices.base.product,
       }];
-    }));
+    })));
     const publishedStudyTiers = studyPlanTiers.flat();
     if (publishedStudyTiers.length > 0) {
       const free = FALLBACK_TIERS.find(tier => tier.id === 'free');
@@ -720,13 +734,12 @@ const resolveTierFromPriceId = async (priceId, interval) => {
   });
   if (tier && (TIER_ORDER[tier.id] ?? 0) > 0) return tier.id;
 
-  // Historical yearly subscriptions still need status reconciliation even
-  // though those prices are no longer available for new purchases.
-  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => process.env[basePriceKey(id)] === priceId);
-  if (configuredStudyTier && interval === 'month') return `${configuredStudyTier}_monthly`;
+  const configuredStudyTier = Object.keys(STUDY_PLANS).find(id => ['month', 'year'].includes(interval) && stripeValue(basePriceKey(id, interval)) === priceId);
+  if (configuredStudyTier) return studyTierId(configuredStudyTier, interval);
+  // Retired yearly subscriptions remain readable for billing history.
   for (const tierId of Object.keys(MONTHLY_PLAN_CENTS)) {
-    if (process.env[YEARLY_PRICE_ENV[tierId]] === priceId) return tierId;
-    if (process.env[MONTHLY_PRICE_ENV[tierId]] === priceId) return `${tierId}_monthly`;
+    if (stripeValue(YEARLY_PRICE_ENV[tierId]) === priceId) return tierId;
+    if (stripeValue(MONTHLY_PRICE_ENV[tierId]) === priceId) return `${tierId}_monthly`;
   }
 
   try {

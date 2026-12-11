@@ -11,6 +11,7 @@ import {
   createCheckoutSession,
   getSubscriptionStatus,
   listTiers,
+  listStudyPlans,
 } from "./controller.js";
 
 // Mock the Stripe client and Prisma BEFORE the controller module loads
@@ -169,6 +170,102 @@ test('checkout refuses retired yearly offers', async () => {
   await createCheckoutSession({ user: { id: 'u' }, body: { tier: 'legacy_sower', interval: 'year' } }, res);
   expect(res.statusCode).toBe(400);
   expect(stripeInstance.checkout.sessions.create).not.toHaveBeenCalled();
+});
+
+describe('annual study checkout', () => {
+  let old;
+  const env = {
+    STRIPE_FAMILY_YEARLY_PRICE_ID: 'price_family_year',
+    STRIPE_FAMILY_EXTRA_MEMBER_YEARLY_PRICE_ID: 'price_extra_year',
+  };
+  beforeEach(() => {
+    old = Object.fromEntries(Object.keys(env).map(key => [key, process.env[key]]));
+    Object.assign(process.env, env);
+    const db = getPrisma();
+    db.$transaction = jest.fn(callback => callback(db));
+    db.$queryRaw = jest.fn();
+    db.systemUser.findUnique.mockResolvedValue({ id: 'annual', email: 'annual@example.com', stripeCustomerId: 'cus_annual', subscriptionTier: 'free' });
+    db.subscriptionTier.findUnique.mockResolvedValue(null);
+    stripeInstance.customers.retrieve.mockResolvedValue({ id: 'cus_annual' });
+    stripeInstance.subscriptions.list.mockResolvedValue({ data: [] });
+    stripeInstance.checkout.sessions.list = jest.fn().mockResolvedValue({ data: [] });
+    stripeInstance.checkout.sessions.expire = jest.fn();
+    stripeInstance.checkout.sessions.create.mockResolvedValue({ url: 'https://checkout.stripe.com/annual' });
+    stripeInstance.prices.retrieve.mockImplementation(async id => ({
+      id, active: true, currency: 'usd', unit_amount: id === 'price_extra_year' ? 5090 : 29580,
+      product: { id: id === 'price_extra_year' ? 'prod_extra' : 'prod_family', active: true,
+        metadata: { tierId: 'family', exegesisStudyPlan: 'family' } },
+      recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+    }));
+  });
+  afterEach(() => {
+    for (const key of Object.keys(env)) {
+      if (old[key] === undefined) delete process.env[key]; else process.env[key] = old[key];
+    }
+  });
+  test('uses verified annual base and discounted seat prices and records the interval', async () => {
+    const res = makeRes();
+    await createCheckoutSession({ user: { id: 'annual' }, body: { tier: 'family', interval: 'year', extraMembers: 2 } }, res);
+    expect(res.body.returnCode).toBe(200);
+    expect(stripeInstance.checkout.sessions.create).toHaveBeenCalledWith(expect.objectContaining({
+      line_items: [{ price: 'price_family_year', quantity: 1 }, { price: 'price_extra_year', quantity: 2 }],
+      metadata: expect.objectContaining({ interval: 'year' }),
+    }));
+  });
+  test('does not reuse an open monthly Checkout session for an annual purchase', async () => {
+    stripeInstance.checkout.sessions.list.mockResolvedValue({ data: [{
+      id: 'cs_month', url: 'https://checkout.stripe.com/month',
+      metadata: { userId: 'annual', tier: 'family', interval: 'month', extraMembers: '0' },
+    }] });
+    const res = makeRes();
+    await createCheckoutSession({ user: { id: 'annual' }, body: { tier: 'family', interval: 'year' } }, res);
+    expect(res.body.returnData.url).toBe('https://checkout.stripe.com/annual');
+  });
+  test('refuses mismatched annual prices before touching customer billing', async () => {
+    stripeInstance.prices.retrieve.mockResolvedValue({
+      active: true, currency: 'usd', unit_amount: 29580, product: { active: true, metadata: { tierId: 'family' } },
+      recurring: { interval: 'month', interval_count: 1, usage_type: 'licensed' },
+    });
+    const res = makeRes();
+    await createCheckoutSession({ user: { id: 'annual' }, body: { tier: 'family', interval: 'year' } }, res);
+    expect(res.body.returnCode).toBe(409);
+    expect(stripeInstance.checkout.sessions.create).not.toHaveBeenCalled();
+  });
+  test('mode-specific prices override old-account database and environment mappings', async () => {
+    const keys = ['STRIPE_SECRET_KEY', 'STRIPE_TEST_FAMILY_YEARLY_PRICE_ID', 'STRIPE_TEST_FAMILY_EXTRA_MEMBER_YEARLY_PRICE_ID'];
+    const saved = Object.fromEntries(keys.map(key => [key, process.env[key]]));
+    process.env.STRIPE_SECRET_KEY = 'sk_test_fixture';
+    process.env.STRIPE_TEST_FAMILY_YEARLY_PRICE_ID = 'price_new_account_base';
+    process.env.STRIPE_TEST_FAMILY_EXTRA_MEMBER_YEARLY_PRICE_ID = 'price_new_account_extra';
+    getPrisma().subscriptionTier.findUnique.mockResolvedValue({ stripePriceId: 'price_old_account_base', isActive: true });
+    stripeInstance.prices.retrieve.mockImplementation(async id => ({
+      id, active: true, currency: 'usd', unit_amount: id.endsWith('_extra') ? 5090 : 29580,
+      product: { active: true, metadata: { tierId: 'family', exegesisStudyPlan: 'family' } },
+      recurring: { interval: 'year', interval_count: 1, usage_type: 'licensed' },
+    }));
+    try {
+      const res = makeRes();
+      await createCheckoutSession({ user: { id: 'annual' }, body: { tier: 'family', interval: 'year', extraMembers: 1 } }, res);
+      expect(res.body.returnCode).toBe(200);
+      expect(stripeInstance.checkout.sessions.create).toHaveBeenCalledWith(expect.objectContaining({
+        line_items: [{ price: 'price_new_account_base', quantity: 1 }, { price: 'price_new_account_extra', quantity: 1 }],
+      }));
+      expect(stripeInstance.prices.retrieve).not.toHaveBeenCalledWith('price_old_account_base', expect.anything());
+    } finally {
+      for (const key of keys) {
+        if (saved[key] === undefined) delete process.env[key]; else process.env[key] = saved[key];
+      }
+    }
+  });
+  test('publishes annual availability separately so older clients retain three monthly plans', async () => {
+    const res = makeRes();
+    await listStudyPlans({}, res);
+    expect(res.body.returnData.plans).toHaveLength(3);
+    expect(res.body.returnData.annualPlans).toHaveLength(3);
+    expect(res.body.returnData.annualPlans).toContainEqual(expect.objectContaining({
+      id: 'family', interval: 'year', price: 29580, extraPrice: 5090, checkoutAvailable: true,
+    }));
+  });
 });
 
 test('checkout rejects the old $7.78 Stripe price before charging', async () => {
