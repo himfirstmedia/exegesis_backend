@@ -131,6 +131,13 @@ The replacement backend key was verified against sandbox
   The Stripe CLI listener's signing secret is stored in the ignored
   `backend/.env` as `STRIPE_TEST_WEBHOOK_SECRET`. Delivery through the
   listener remains unverified.
+- The sandbox Dashboard destination `we_1UlRQ7JukNyMCYbpKhFrqNlF` points to
+  `https://exegesisbackend-production.up.railway.app/webhooks/stripe` and
+  subscribes to the same four events as the live destination. Enable it only
+  when that backend is running with the matching sandbox API key and the
+  Dashboard destination's signing secret as `STRIPE_TEST_WEBHOOK_SECRET`.
+  The ignored `backend/.secrets/stripe-test-webhook.env` holds that secret
+  separately from the local Stripe CLI listener's secret.
 
 ### Live account
 
