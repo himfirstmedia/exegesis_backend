@@ -52,6 +52,7 @@ const makeRes = () => {
 const makeEvent = (overrides = {}) => ({
   id: "evt_123",
   type: "customer.subscription.deleted",
+  livemode: false,
   data: { object: { id: "sub_1", customer: "cus_1" } },
   ...overrides,
 });
@@ -76,6 +77,19 @@ describe("Stripe webhook idempotency", () => {
     expect(mockReceiptCreate).toHaveBeenCalledWith({
       data: { id: "evt_123", eventType: "customer.subscription.deleted" },
     });
+  });
+
+  it.each([
+    ["sk_test_dummy", true],
+    ["sk_live_dummy", false],
+  ])("rejects events from the opposite mode before claiming them (%s)", async (key, livemode) => {
+    process.env.STRIPE_SECRET_KEY = key;
+    mockConstructEvent.mockReturnValue(makeEvent({ livemode }));
+    const res = makeRes();
+    await handleStripeWebhook({ headers: { "stripe-signature": "sig" }, body: "raw" }, res);
+
+    expect(res.statusCode).toBe(400);
+    expect(mockReceiptCreate).not.toHaveBeenCalled();
   });
 
   it("skips a duplicate delivery instead of applying it twice", async () => {

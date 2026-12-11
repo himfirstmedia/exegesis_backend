@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "revision": "91023a44d8ce",
+  "revision": "076b894347db",
   "texts": [
     " Continue",
     " Explanations",
@@ -310,6 +310,7 @@
     "Additional content for 'Learn More' section...",
     "Additional features, including the Legacy Ledger and study tools.",
     "Additional members",
+    "Additional members are not available on Individual.",
     "Additional members are {price} each per month.",
     "Additional members are {price} each per year.",
     "Additional note",
@@ -2687,7 +2688,7 @@
     "Included",
     "Included seats",
     "Included through your shared plan",
-    "Includes up to {count} members",
+    "Includes up to {count} members, including the owner",
     "Incomplete",
     "Incomplete expired",
     "Incorrect",

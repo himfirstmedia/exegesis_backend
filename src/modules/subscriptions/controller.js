@@ -8,7 +8,7 @@ import {
   billingPlanItem, isPublishedPlan, isRetiredSowerTier, matchesStudyPrice, studyPlan, studySeatLimit, studyTierId, tierInterval,
 } from './planPolicy.js';
 import { verifiedMonthlyPrice } from './monthlyPrice.js';
-import { hasModeStripeValue, stripeValue } from './stripeEnvironment.js';
+import { hasScopedStripeValue, stripeValue } from './stripeEnvironment.js';
 import { getSeatEntitlement, reservedSeatFilter } from './seats.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 10000 });
@@ -105,7 +105,7 @@ const getPriceId = async (tier, interval) => {
   const envKey =
     interval === "month" ? MONTHLY_PRICE_ENV[tier] : YEARLY_PRICE_ENV[tier];
   // Mode-specific mappings must win over price IDs saved for the old account.
-  if (envKey && hasModeStripeValue(envKey)) return stripeValue(envKey) || null;
+  if (hasScopedStripeValue(envKey)) return stripeValue(envKey) || null;
   if (tierRecord?.stripePriceId) return tierRecord.stripePriceId;
 
   // 2. Fallback to env var map
@@ -567,7 +567,7 @@ async function buildMonthlyTiers() {
     const stored = await prisma.subscriptionTier.findUnique({ where: { id } });
     if (stored?.isActive === false) continue;
     const envKey = MONTHLY_PRICE_ENV[baseId];
-    const priceId = hasModeStripeValue(envKey) ? stripeValue(envKey) : stored?.stripePriceId || stripeValue(envKey);
+    const priceId = hasScopedStripeValue(envKey) ? stripeValue(envKey) : stored?.stripePriceId || stripeValue(envKey);
     if (!priceId) continue;
     try {
       const price = await verifiedMonthlyPrice(stripe, baseId, priceId);

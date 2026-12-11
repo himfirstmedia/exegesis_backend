@@ -25,7 +25,6 @@ const { handleStripeWebhook } = await import('../src/modules/subscriptions/webho
 const userId = randomUUID(), memberId = randomUUID();
 const receipts = [];
 const signingSecret = 'whsec_disposable_annual_integration';
-process.env.STRIPE_WEBHOOK_SECRET = signingSecret;
 process.env[modeStripeKey('STRIPE_WEBHOOK_SECRET')] = signingSecret;
 let customer, subscription, checkout;
 let failed = false;
@@ -39,7 +38,7 @@ const userData = (id, name) => ({
   phoneNumber: '', gender: 'Not specified', emailVerified: true, accountStatus: 'active',
 });
 async function webhook(type, object, eventId = `evt_annual_${randomUUID()}`) {
-  const body = JSON.stringify({ id: eventId, type, data: { object } });
+  const body = JSON.stringify({ id: eventId, type, livemode: false, data: { object } });
   const signature = stripe.webhooks.generateTestHeaderString({ payload: body, secret: signingSecret });
   receipts.push(eventId);
   const response = res();

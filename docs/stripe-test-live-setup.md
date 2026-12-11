@@ -9,14 +9,14 @@
 
 At the initial audit, both new catalogs were empty and the live account had no
 webhook destinations. The backend `.env` still authenticated to the old sandbox.
-Dashboard access does not change the backend API key. New-account integration
-remains blocked until the matching sandbox key is configured securely.
+The backend now uses the replacement sandbox key. Dashboard changes do not
+switch the backend to live billing.
 
 ## Catalog
 
 | Product | Monthly | Annual |
 | --- | ---: | ---: |
-| Individual | $10.00 | $102.00 |
+| Individual (owner only; no additional seats) | $10.00 | $102.00 |
 | Family (owner included, 5 total) | $29.00 | $295.80 |
 | Group (owner included, 50 total) | $59.00 | $601.80 |
 | Family additional member | $4.99 | $50.90 |
@@ -45,7 +45,7 @@ keys, and provisions five products with ten monthly/annual prices. It does not
 change customers, subscriptions or existing prices. Generated mappings use
 `STRIPE_TEST_*`.
 
-Configure a sandbox webhook for the deployed backend's `/webhooks/stripe` URL,
+Configure a sandbox webhook for a sandbox-mode backend's `/webhooks/stripe` URL,
 with the event types handled in `src/modules/subscriptions/webhook.js`. Store
 its signing secret as `STRIPE_TEST_WEBHOOK_SECRET`. For local development use
 a Stripe CLI listener and its own signing secret, not a dashboard endpoint's
@@ -65,7 +65,10 @@ It verifies all six base/add-on Checkout combinations, then an annual Family
 test payment, signed webhook replay, seats, membership and cancellation.
 Renewal, failed payment and real webhook delivery still need separate acceptance.
 
-## Live catalog (only after sandbox passes)
+## Live catalog
+
+The live catalog was provisioned in the Dashboard after sandbox validation.
+The script can reuse the existing catalog by its lookup keys.
 
 With the matching live key in the command environment:
 
@@ -89,8 +92,10 @@ their entitlement semantics.
 Once both full mapping blocks and webhook secrets exist, changing
 `STRIPE_SECRET_KEY` and **restarting the backend** selects the correct
 `STRIPE_TEST_*` or `STRIPE_LIVE_*` prices and signing secret automatically.
-Explicitly blank scoped values fail closed; unscoped legacy settings remain
-compatible when scoped settings are absent.
+Missing or blank settings for the active mode fail closed once that setting
+has a scoped entry. Settings with only a legacy unscoped entry remain compatible.
+Stripe webhook events must also match the active mode before they can update
+subscriptions.
 
 This switches billing configuration, not customer/subscription data. Keep
 sandbox and production databases/deployments separate: Stripe customer and
@@ -104,6 +109,7 @@ The replacement backend key was verified against sandbox
 `acct_1Ul5AjJukNyMCYbp`. Sandbox provisioning and integration now pass:
 
 - Exactly five approved active products and ten verified monthly/annual prices.
+  Descriptions cover included members, additional-seat rates and annual savings.
   No Legacy Sower or Covenant Sower products were created.
 - All six plan/cadence combinations returned valid sandbox Checkout sessions;
   Family/Group included two matching-period additional seats at exact prices.
@@ -121,10 +127,27 @@ The replacement backend key was verified against sandbox
 - 81 focused backend tests passed. The ignored `.env` Stripe variables are
   grouped into one block; 15 obsolete old-account/retired variables were removed
   without changing unrelated settings. `.env.example` matches the grouped form.
-- No new-account webhook destination has been deployed/enabled. The old signing
-  secret was removed rather than reused; mode-specific webhook secrets remain
-  blank until real endpoints/listeners are configured. Integration tests used
-  signed events delivered directly to the handler, not a deployed webhook.
-- Live prices and live signing secret remain blank and fail closed. The
-  sandbox key cannot provision the live account; the matching live key is
-  required for the live catalog and portal setup. No live charges were made.
+- Sandbox integration used signed events delivered directly to the handler.
+  The Stripe CLI listener's signing secret is stored in the ignored
+  `backend/.env` as `STRIPE_TEST_WEBHOOK_SECRET`. Delivery through the
+  listener remains unverified.
+
+### Live account
+
+- Exactly five approved products and ten recurring prices were verified in the
+  Dashboard, including all lookup keys and billing periods. The ten live price
+  IDs are in the ignored `backend/.env`; its active key still uses the sandbox.
+- The default customer portal allows period-end cancellation, invoice access,
+  and payment-method and contact updates. Pause, plan switching and quantity
+  changes are disabled.
+- The disabled destination `we_1UlPqHFRBdnSjZsP2rBFwLFz` points to
+  `https://exegesisbackend-production.up.railway.app/webhooks/stripe` and uses
+  snapshot payloads for `checkout.session.completed`,
+  `customer.subscription.updated`, `customer.subscription.deleted`, and
+  `invoice.payment_succeeded`. Its signing secret is stored in the ignored
+  `backend/.env` as `STRIPE_LIVE_WEBHOOK_SECRET`.
+- Before enabling the destination, deploy the mode-aware backend with the correct
+  live API key, live price IDs, and the destination's `STRIPE_LIVE_WEBHOOK_SECRET`.
+  Verify signed delivery and the live portal return. Live checkout, renewals,
+  and failed payments have not been exercised. No existing subscriptions were
+  changed, and no live charges were made.

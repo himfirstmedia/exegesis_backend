@@ -50,6 +50,7 @@ import {
   verifyMediaSignature,
 } from "./services/mediaSignature.js";
 import { initRealtime } from "./realtime/index.js";
+import { stripeMode } from "./modules/subscriptions/stripeEnvironment.js";
 
 config();
 
@@ -70,15 +71,14 @@ try {
 // A production process holding a test-mode Stripe key accepts checkout
 // sessions that never charge anyone. This cannot be validated at build time
 // because the key lives in the deployment environment, so make it loud here.
-const stripeSecretKey = process.env.STRIPE_SECRET_KEY || "";
 if (
   process.env.NODE_ENV === "production" &&
-  stripeSecretKey.startsWith("sk_test_")
+  stripeMode() === "TEST"
 ) {
   console.error(
     "WARNING: STRIPE_SECRET_KEY is a TEST key while NODE_ENV=production. " +
-      "No real payment will be collected. Replace the key, the price IDs and " +
-      "STRIPE_WEBHOOK_SECRET with live-mode values before launch.",
+      "No real payment will be collected. Populate the STRIPE_LIVE_* settings, " +
+      "set STRIPE_SECRET_KEY to the matching live key, and restart.",
   );
 }
 

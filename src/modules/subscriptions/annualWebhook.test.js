@@ -18,7 +18,7 @@ beforeEach(() => {
   prisma.subscriptionTier.findFirst.mockResolvedValue(null);
   prisma.systemUser.findUnique.mockResolvedValue({ id: 'u', subscriptionTier: 'free', accountStatus: 'active' });
   mockStripe.webhooks.constructEvent.mockReturnValue({
-    id: 'evt_year', type: 'checkout.session.completed', data: { object: {
+    id: 'evt_year', type: 'checkout.session.completed', livemode: false, data: { object: {
       metadata: { userId: 'u', tier: 'family', interval: 'year' },
       customer: 'cus_year', subscription: 'sub_year',
     } },

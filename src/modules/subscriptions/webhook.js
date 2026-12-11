@@ -1,5 +1,5 @@
 import Stripe from "stripe";
-import { stripeValue } from './stripeEnvironment.js';
+import { stripeMode, stripeValue } from './stripeEnvironment.js';
 import { prisma } from "../../config/db.js";
 import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit, studyTierId } from './planPolicy.js';
 
@@ -107,6 +107,11 @@ export const handleStripeWebhook = async (req, res) => {
       err.message,
     );
     return res.status(400).json({ error: "Invalid signature" });
+  }
+
+  const mode = stripeMode();
+  if (mode && event.livemode !== (mode === 'LIVE')) {
+    return res.status(400).json({ error: "Unexpected Stripe event mode" });
   }
 
   const data = event.data.object;
