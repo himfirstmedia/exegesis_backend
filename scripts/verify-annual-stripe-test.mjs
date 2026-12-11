@@ -94,7 +94,7 @@ try {
     metadata: { userId, tier: 'family', interval: 'year', purpose: 'annual-plan-e2e' },
   });
   check('sandbox annual payment activates subscription', subscription.status === 'active' && subscription.livemode === false);
-  const object = { customer: customer.id, subscription: subscription.id, metadata: { userId, tier: 'family', interval: 'year' } };
+  const object = { customer: customer.id, subscription: subscription.id, payment_status: 'paid', metadata: { userId, tier: 'family', interval: 'year' } };
   const first = await webhook('checkout.session.completed', object);
   const replay = await webhook('checkout.session.completed', object, first.eventId);
   check('signed webhook replay is idempotent', replay.response.body.duplicate === true);

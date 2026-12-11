@@ -3,7 +3,14 @@ import { stripeMode, stripeValue } from './stripeEnvironment.js';
 import { prisma } from "../../config/db.js";
 import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit, studyTierId } from './planPolicy.js';
 
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, { timeout: 10000 });
+
+export const STRIPE_SUBSCRIPTION_EVENTS = [
+  "checkout.session.completed",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+  "invoice.payment_succeeded",
+];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
@@ -25,8 +32,8 @@ const getSubscriptionPeriodEnd = (subscription) => {
     : null;
 };
 
-const getNextLegacySlot = async () => {
-  const last = await prisma.systemUser.findFirst({
+const getNextLegacySlot = async (db) => {
+  const last = await db.systemUser.findFirst({
     where: { legacySowerSlot: { not: null } },
     orderBy: { legacySowerSlot: "desc" },
     select: { legacySowerSlot: true },
@@ -34,21 +41,16 @@ const getNextLegacySlot = async () => {
   return (last?.legacySowerSlot ?? 0) + 1;
 };
 
-const logEvent = async (
+const logEvent = (
+  db,
   userId,
   eventType,
   tier,
   stripeEventId,
   metadata = {},
-) => {
-  try {
-    await prisma.subscriptionEvent.create({
-      data: { userId, eventType, tier, stripeEventId, metadata },
-    });
-  } catch (e) {
-    console.warn("[StripeWebhook] logEvent failed:", e.message);
-  }
-};
+) => db.subscriptionEvent.create({
+  data: { userId, eventType, tier, stripeEventId, metadata },
+});
 
 /**
  * Resolve a Stripe price ID → internal tier ID.
@@ -56,10 +58,10 @@ const logEvent = async (
  * 2. Retrieve the Price from Stripe and check product.metadata.tierId.
  * 3. Slugify product name.
  */
-const resolveTierFromPriceId = async (priceId, interval) => {
+const resolveTierFromPriceId = async (db, priceId, interval) => {
   if (!priceId) return null;
 
-  const tier = await prisma.subscriptionTier.findFirst({
+  const tier = await db.subscriptionTier.findFirst({
     where: { stripePriceId: priceId },
   });
   if (tier) return tier.id;
@@ -114,26 +116,30 @@ export const handleStripeWebhook = async (req, res) => {
     return res.status(400).json({ error: "Unexpected Stripe event mode" });
   }
 
-  const data = event.data.object;
-
   try {
-    // Stripe retries deliveries, and two replicas can receive the same
-    // delivery at the same time. Claim the event first: the receipt table's
-    // primary key is the Stripe event id, so exactly one claim can win and
-    // every later delivery is skipped. Checking first and recording later
-    // left a window in which both copies applied the change.
-    try {
-      await prisma.stripeWebhookReceipt.create({
-        data: { id: event.id, eventType: event.type },
-      });
-    } catch (claimError) {
-      const isDuplicate = claimError?.code === 'P2002';
-      if (isDuplicate) {
-        return res.json({ received: true, duplicate: true });
-      }
-      throw claimError;
-    }
+    return res.json(await applyStripeSubscriptionEvent(event));
+  } catch (error) {
+    console.error("[StripeWebhook] Error processing event:", error);
+    return res.status(500).json({ error: "Webhook processing failed" });
+  }
+};
 
+// Called only by the signed webhook and the reconciler's authenticated Stripe API client.
+export async function applyStripeSubscriptionEvent(event, { reconcile = false } = {}) {
+  const data = event.data.object;
+  const subscription = data.parent?.subscription_details?.subscription ?? data.subscription ??
+    (event.type.startsWith("customer.subscription.") ? data.id : null);
+  const subscriptionId = typeof subscription === "object" ? subscription?.id : subscription;
+  return prisma.$transaction(async db => {
+    // Commit the receipt, subscription access, and history together. A crash
+    // or failed write rolls everything back so the same event can be retried.
+    const receipt = await db.stripeWebhookReceipt.createMany({
+      data: [{ id: event.id, eventType: event.type }],
+      skipDuplicates: true,
+    });
+    if (!receipt.count) return { received: true, duplicate: true };
+    // A cancellation must not race fulfillment of the same subscription.
+    if (subscriptionId) await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${subscriptionId}, 0))`;
     switch (event.type) {
       // ── New checkout / upgrade checkout completed ────────────────────────
       case "checkout.session.completed": {
@@ -143,7 +149,8 @@ export const handleStripeWebhook = async (req, res) => {
         const billingInterval = meta.interval === "month" ? "month" : "year";
         const upgradeFrom = meta.upgradeFrom ?? null; // set when this was an upgrade checkout
         const customerId = data.customer;
-        const newSubscriptionId = data.subscription;
+        const newSubscriptionId = subscriptionId;
+        if (!["paid", "no_payment_required"].includes(data.payment_status) || !newSubscriptionId) break;
 
         if (!userId || !tier) {
           console.warn(
@@ -153,7 +160,7 @@ export const handleStripeWebhook = async (req, res) => {
         }
         if (isRetiredSowerTier(tier)) break;
 
-        const user = await prisma.systemUser.findUnique({
+        const user = await db.systemUser.findUnique({
           where: { id: userId },
         });
         if (!user) {
@@ -197,7 +204,7 @@ export const handleStripeWebhook = async (req, res) => {
         if (studyPlan(tier)) {
           const price = billingPlanItem(paidSubscription)?.price;
           if (!matchesStudyPrice(price, studyPlan(tier, billingInterval)?.price, billingInterval) ||
-              await resolveTierFromPriceId(price?.id, price?.recurring?.interval) !== newTierId ||
+               await resolveTierFromPriceId(db, price?.id, price?.recurring?.interval) !== newTierId ||
               !['active', 'trialing'].includes(paidSubscription.status) || !periodEnd) break;
         }
 
@@ -211,6 +218,9 @@ export const handleStripeWebhook = async (req, res) => {
         // If this was an upgrade checkout: cancel the previous subscription at period end
         // so the user isn't double-charged. Do this before updating the DB.
         const oldSubscriptionId = user.stripeSubscriptionId;
+        if (reconcile && oldSubscriptionId && oldSubscriptionId !== newSubscriptionId) {
+          throw new Error("Checkout conflicts with the currently linked subscription");
+        }
         if (
           oldSubscriptionId &&
           oldSubscriptionId !== newSubscriptionId &&
@@ -227,7 +237,7 @@ export const handleStripeWebhook = async (req, res) => {
             );
           }
 
-          await logEvent(userId, "cancelled", user.subscriptionTier, event.id, {
+          await logEvent(db, userId, "cancelled", user.subscriptionTier, event.id, {
             duplicateSubscriptionId: newSubscriptionId,
             preservedSubscriptionId: oldSubscriptionId,
           });
@@ -257,11 +267,11 @@ export const handleStripeWebhook = async (req, res) => {
         // Legacy Sower slot — assign only once
         let legacySowerSlot = user.legacySowerSlot;
         if (newTierId.startsWith("legacy_sower") && !legacySowerSlot) {
-          legacySowerSlot = await getNextLegacySlot();
+          legacySowerSlot = await getNextLegacySlot(db);
         }
 
-        await prisma.systemUser.update({
-          where: { id: userId },
+        await db.systemUser.update({
+          where: { id: userId, AND: { stripeSubscriptionId: oldSubscriptionId }, accountStatus: { not: "deleted" } },
           data: {
             subscriptionTier: newTierId,
             stripeCustomerId: customerId,
@@ -276,7 +286,7 @@ export const handleStripeWebhook = async (req, res) => {
 
         const eventType =
           user.subscriptionTier === "free" ? "created" : "upgraded";
-        await logEvent(userId, eventType, newTierId, event.id, {
+        await logEvent(db, userId, eventType, newTierId, event.id, {
           previousTier: user.subscriptionTier,
           billingInterval,
           customerId,
@@ -295,11 +305,11 @@ export const handleStripeWebhook = async (req, res) => {
         const subId = data.id;
 
         // Find user by subscriptionId or customerId
-        let user = await prisma.systemUser.findUnique({
+        let user = await db.systemUser.findUnique({
           where: { stripeSubscriptionId: subId },
         });
         if (!user && data.customer) {
-          user = await prisma.systemUser.findFirst({
+          user = await db.systemUser.findFirst({
             where: {
               stripeCustomerId: String(data.customer),
               accountStatus: { not: "deleted" },
@@ -321,26 +331,23 @@ export const handleStripeWebhook = async (req, res) => {
         }
         if ((user.stripeSubscriptionId && user.stripeSubscriptionId !== subId) ||
             (data.metadata?.userId && data.metadata.userId !== user.id)) break;
-        if (!["active", "trialing"].includes(data.status)) {
+        const current = await stripe.subscriptions.retrieve(subId);
+        if (!["active", "trialing"].includes(current.status)) {
           if (studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && user.stripeSubscriptionId === subId) {
-            const current = await stripe.subscriptions.retrieve(subId);
-            if (!['active', 'trialing'].includes(current.status)) {
-              await prisma.systemUser.updateMany({
-                where: { id: user.id, stripeSubscriptionId: subId }, data: { accessExpiresAt: new Date() },
-              });
-            }
+            await db.systemUser.updateMany({
+              where: { id: user.id, stripeSubscriptionId: subId, accountStatus: { not: "deleted" } },
+              data: { accessExpiresAt: new Date() },
+            });
           }
           break;
         }
 
         // Resolve tier from price ID (handles all seeded tiers)
         const isStudy = studyPlan(data.metadata?.tier) || studyPlan(user.subscriptionTier.replace(/_monthly$/, ''));
-        const current = isStudy ? await stripe.subscriptions.retrieve(subId) : data;
-        if (!['active', 'trialing'].includes(current.status)) break;
         const price = billingPlanItem(current)?.price;
         const priceId = price?.id;
         const interval = price?.recurring?.interval;
-        const newTierId = await resolveTierFromPriceId(priceId, interval);
+        const newTierId = await resolveTierFromPriceId(db, priceId, interval);
 
         if (!newTierId) {
           console.warn(
@@ -361,11 +368,11 @@ export const handleStripeWebhook = async (req, res) => {
         // Assign legacy slot if upgrading into legacy tier and not already set
         let legacySowerSlot = user.legacySowerSlot;
         if (newTierId.startsWith("legacy_sower") && !legacySowerSlot) {
-          legacySowerSlot = await getNextLegacySlot();
+          legacySowerSlot = await getNextLegacySlot(db);
         }
 
-        await prisma.systemUser.update({
-          where: { id: user.id },
+        await db.systemUser.update({
+          where: { id: user.id, AND: { stripeSubscriptionId: user.stripeSubscriptionId }, accountStatus: { not: "deleted" } },
           data: {
             subscriptionTier: newTierId,
             stripeSubscriptionId: subId,
@@ -377,7 +384,7 @@ export const handleStripeWebhook = async (req, res) => {
           },
         });
 
-        await logEvent(user.id, eventType, newTierId, event.id, {
+        await logEvent(db, user.id, eventType, newTierId, event.id, {
           previousTier: user.subscriptionTier,
           priceId,
           interval,
@@ -391,102 +398,47 @@ export const handleStripeWebhook = async (req, res) => {
 
       // ── Payment succeeded (renewal) ───────────────────────────────────────
       case "invoice.payment_succeeded": {
-        const subscription = data.parent?.subscription_details?.subscription ?? data.subscription;
-        const subscriptionId = typeof subscription === "object" ? subscription?.id : subscription;
-        if (!subscriptionId) break;
+        // Initial access is granted by Checkout, which also verifies the owner and price.
+        if (!subscriptionId || data.billing_reason === "subscription_create") break;
 
-        let user = await prisma.systemUser.findUnique({
+        let user = await db.systemUser.findUnique({
           where: { stripeSubscriptionId: subscriptionId },
         });
-
-        // Re-subscription: the user renewed by creating a NEW subscription
-        // while the DB still points at the old one. Fall back to the customer
-        // so the renewal is recorded and the DB adopts the new sub ID.
+        const sub = await stripe.subscriptions.retrieve(subscriptionId);
+        if (!["active", "trialing"].includes(sub.status)) break;
         if (!user) {
-          try {
-            const sub = await stripe.subscriptions.retrieve(subscriptionId);
-            const customerId =
-              typeof sub.customer === "object" ? sub.customer?.id : sub.customer;
-            if (customerId) {
-              user = await prisma.systemUser.findFirst({
-                where: {
-                  stripeCustomerId: customerId,
-                  accountStatus: { not: "deleted" },
-                },
-              });
-              if (user && user.stripeSubscriptionId !== subscriptionId) {
-                await prisma.systemUser.update({
-                  where: { id: user.id },
-                  data: {
-                    stripeCustomerId: customerId,
-                    stripeSubscriptionId: subscriptionId,
-                  },
-                });
-                user = { ...user, stripeCustomerId: customerId, stripeSubscriptionId: subscriptionId };
-                console.log(
-                  `[StripeWebhook] adopted new subscription ${subscriptionId} for user ${user.id}`,
-                );
-              }
-            }
-          } catch (e) {
-            console.warn(
-              "[StripeWebhook] invoice.payment_succeeded: customer fallback failed:",
-              e.message,
-            );
-          }
+          const customerId = typeof sub.customer === "object" ? sub.customer?.id : sub.customer;
+          if (!customerId) break;
+          user = await db.systemUser.findFirst({
+            where: {
+              stripeCustomerId: customerId,
+              stripeSubscriptionId: null,
+              accountStatus: { not: "deleted" },
+            },
+          });
+          const price = billingPlanItem(sub)?.price;
+          if (!user || await resolveTierFromPriceId(db, price?.id, price?.recurring?.interval) !== user.subscriptionTier) break;
         }
-
-        if (user && user.accountStatus === "deleted") {
-          console.warn(
-            `[StripeWebhook] invoice.payment_succeeded: ignoring deleted user ${user.id}`,
-          );
-          user = null;
-        }
-
-        if (user && !isRetiredSowerTier(user.subscriptionTier) && user.stripeSubscriptionId === subscriptionId) {
-          // Get accurate period_end from the subscription itself
-          try {
-            const sub = await stripe.subscriptions.retrieve(subscriptionId);
-            if (studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) &&
-                !['active', 'trialing'].includes(sub.status)) break;
-            const periodEnd = getSubscriptionPeriodEnd(sub);
-            if (!periodEnd)
-              throw new Error("Stripe subscription has no period end");
-            await prisma.systemUser.update({
-              where: { id: user.id },
-              data: {
-                accessExpiresAt: periodEnd,
-                ...(studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && {
-                  subscriptionSeatLimit: studySeatLimit(user.subscriptionTier.replace(/_monthly$/, ''), sub),
-                }),
-              },
-            });
-            await logEvent(
-              user.id,
-              "renewed",
-              user.subscriptionTier,
-              event.id,
-              {
-                periodEnd: periodEnd.toISOString(),
-              },
-            );
-            console.log(
-              `[StripeWebhook] renewed: user ${user.id} until ${periodEnd.toISOString()}`,
-            );
-          } catch (e) {
-            console.warn(
-              "[StripeWebhook] invoice.payment_succeeded: could not fetch subscription:",
-              e.message,
-            );
-          }
-        }
+        if (user.accountStatus === "deleted" || user.subscriptionTier === "free" || isRetiredSowerTier(user.subscriptionTier)) break;
+        const periodEnd = getSubscriptionPeriodEnd(sub);
+        if (!periodEnd) throw new Error("Stripe subscription has no period end");
+        const base = user.subscriptionTier.replace(/_monthly$/, "");
+        await db.systemUser.update({
+          where: { id: user.id, AND: { stripeSubscriptionId: user.stripeSubscriptionId }, accountStatus: { not: "deleted" } },
+          data: {
+            stripeSubscriptionId: subscriptionId,
+            accessExpiresAt: periodEnd,
+            ...(studyPlan(base) && { subscriptionSeatLimit: studySeatLimit(base, sub) }),
+          },
+        });
+        await logEvent(db, user.id, "renewed", user.subscriptionTier, event.id, { periodEnd: periodEnd.toISOString() });
         break;
       }
 
       // ── Subscription cancelled ─────────────────────────────────────────────
       case "customer.subscription.deleted": {
         const subId = data.id;
-        const user = await prisma.systemUser.findUnique({
+        const user = await db.systemUser.findUnique({
           where: { stripeSubscriptionId: subId },
         });
 
@@ -496,8 +448,8 @@ export const handleStripeWebhook = async (req, res) => {
         }
 
         if (user && user.stripeSubscriptionId === subId) {
-          await prisma.systemUser.update({
-            where: { id: user.id, stripeSubscriptionId: subId },
+          await db.systemUser.update({
+            where: { id: user.id, stripeSubscriptionId: subId, accountStatus: { not: "deleted" } },
             data: {
               subscriptionTier: "free",
               stripeSubscriptionId: null,
@@ -505,7 +457,7 @@ export const handleStripeWebhook = async (req, res) => {
               ...(studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && { subscriptionSeatLimit: 0 }),
             },
           });
-          await logEvent(user.id, "cancelled", "free", event.id, {
+          await logEvent(db, user.id, "cancelled", "free", event.id, {
             previousTier: user.subscriptionTier,
           });
           console.log(`[StripeWebhook] cancelled: user ${user.id} → free`);
@@ -517,22 +469,6 @@ export const handleStripeWebhook = async (req, res) => {
         // Intentionally ignore unhandled event types
         break;
     }
-  } catch (error) {
-    console.error("[StripeWebhook] Error processing event:", error);
-    // Release the claim so Stripe's retry is not skipped as a duplicate.
-    // Without this, a transient failure would consume the event id and the
-    // subscription change would never be applied.
-    try {
-      await prisma.stripeWebhookReceipt.delete({ where: { id: event.id } });
-    } catch (releaseError) {
-      console.warn(
-        "[StripeWebhook] Failed to release event claim:",
-        releaseError.message,
-      );
-    }
-    // Return a failure so Stripe retries transient database/API failures.
-    return res.status(500).json({ error: "Webhook processing failed" });
-  }
-
-  return res.json({ received: true });
-};
+    return { received: true };
+  }, { timeout: 30000 });
+}

@@ -51,6 +51,7 @@ import {
 } from "./services/mediaSignature.js";
 import { initRealtime } from "./realtime/index.js";
 import { stripeMode } from "./modules/subscriptions/stripeEnvironment.js";
+import { startStripeReconciliation } from "./modules/subscriptions/stripeReconciliation.js";
 
 config();
 
@@ -243,12 +244,14 @@ app.get("/health", async (req, res) => {
 app.use(errorHandler);
 
 const PORT = process.env.PORT || 5001;
+let stripeReconciliation;
 
 const server = app.listen(PORT, "0.0.0.0", () => {
   console.log(`Exegesis server running on port ${PORT}`);
   startEmailScheduler();
   startPopularSearchCleanup();
   startPushScheduler();
+  stripeReconciliation = startStripeReconciliation();
   // Pre-connect the Edge TTS sockets so the first voice request after boot
   // doesn't pay the ~2s WebSocket handshake.
   warmUpTTS();
@@ -297,6 +300,7 @@ const shutdown = async (signal) => {
   shuttingDown = true;
   console.log(`${signal} received, shutting down gracefully...`);
   stopEmailScheduler();
+  stripeReconciliation?.stop();
   resetTransporter();
   try {
     await stopOverviewPackPublisher();

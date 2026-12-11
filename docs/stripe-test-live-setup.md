@@ -97,6 +97,15 @@ has a scoped entry. Settings with only a legacy unscoped entry remain compatible
 Stripe webhook events must also match the active mode before they can update
 subscriptions.
 
+Signed webhooks apply billing changes as they arrive. Every five minutes the
+backend also reads the active Stripe account's events from the previous 24
+hours and applies missed Checkout, renewal, plan-change and cancellation
+events after a two-minute delivery grace period. The webhook and scheduler
+commit the receipt, entitlement changes and billing history together, so a
+delivered event isn't applied twice and failed attempts can be retried. Set
+`STRIPE_RECONCILIATION_ENABLED=false` to stop the scheduled sweep in an
+environment that should not update subscriptions. The admin list is read-only.
+
 This switches billing configuration, not customer/subscription data. Keep
 sandbox and production databases/deployments separate: Stripe customer and
 subscription IDs cannot move between accounts or modes. Never migrate existing

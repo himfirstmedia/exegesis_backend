@@ -2,7 +2,8 @@ import Stripe from "stripe";
 import { prisma } from "../../config/db.js";
 import * as adminService from "./service.js";
 import { formatApiResponse } from "../../utils/helpers.js";
-import { STUDY_PLANS, basePriceKey, billingPlanItem, isRetiredSowerTier, studyPlan, studySeatLimit } from "../subscriptions/planPolicy.js";
+import { STUDY_PLANS, basePriceKey, billingPlanItem, isRetiredSowerTier, studyPlan, studySeatLimit, studyTierId } from "../subscriptions/planPolicy.js";
+import { stripeValue } from "../subscriptions/stripeEnvironment.js";
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
@@ -416,8 +417,10 @@ export const deleteDailyExegesis = async (req, res) => {
  */
 const resolveTierFromPriceId = async (priceId, interval) => {
   if (!priceId) return null;
-  const studyTier = Object.keys(STUDY_PLANS).find(tier => process.env[basePriceKey(tier)] === priceId);
-  if (studyTier) return `${studyTier}_monthly`;
+  if (interval === "month" || interval === "year") {
+    const studyTier = Object.keys(STUDY_PLANS).find(tier => stripeValue(basePriceKey(tier, interval)) === priceId);
+    if (studyTier) return studyTierId(studyTier, interval);
+  }
 
   // 1. DB lookup — O(1), no Stripe call needed in the common case
   const tier = await prisma.subscriptionTier.findFirst({
@@ -432,7 +435,10 @@ const resolveTierFromPriceId = async (priceId, interval) => {
     });
     const product = price.product;
     if (product && typeof product === "object") {
-      if (product.metadata?.tierId) return product.metadata.tierId;
+      if (product.metadata?.tierId) {
+        const tierId = product.metadata.tierId;
+        return studyPlan(tierId, interval) ? studyTierId(tierId, interval) : tierId;
+      }
       const slug = product.name
         ?.toLowerCase()
         .replace(/[^a-z0-9]+/g, "_")
@@ -555,63 +561,19 @@ export const getSubscribedUsers = async (req, res) => {
       orderBy: { createdOn: "desc" },
     });
 
-    // ── 4. Auto-sync: update DB users whose Stripe data differs ──────────
-    const syncPromises = [];
-    for (const u of dbUsers) {
-      const stripeData = u.stripeCustomerId ? stripeByCustomer.get(u.stripeCustomerId) : null;
-      if (!stripeData) continue;
-
-      const needsTierUpdate = stripeData.stripeTier && stripeData.stripeTier !== u.subscriptionTier;
-      const needsSubIdUpdate = stripeData.stripeSubscriptionId && stripeData.stripeSubscriptionId !== u.stripeSubscriptionId;
-      const needsSeatUpdate = stripeData.subscriptionSeatLimit !== undefined && stripeData.subscriptionSeatLimit !== u.subscriptionSeatLimit;
-      const needsExpiryUpdate = stripeData.accessExpiresAt && (
-        !u.accessExpiresAt ||
-        Math.abs(new Date(u.accessExpiresAt).getTime() - stripeData.accessExpiresAt.getTime()) > 60_000
-      );
-
-      if (needsTierUpdate || needsSubIdUpdate || needsExpiryUpdate || needsSeatUpdate) {
-        const previousTier = u.subscriptionTier;
-        syncPromises.push(
-          prisma.systemUser.update({
-            where: { id: u.id },
-            data: {
-              ...(needsSubIdUpdate && { stripeSubscriptionId: stripeData.stripeSubscriptionId }),
-              ...(needsTierUpdate && { subscriptionTier: stripeData.stripeTier }),
-              ...(needsExpiryUpdate && { accessExpiresAt: stripeData.accessExpiresAt }),
-              ...(needsSeatUpdate && { subscriptionSeatLimit: stripeData.subscriptionSeatLimit }),
-            },
-          }).then(async () => {
-            if (needsTierUpdate) {
-              await prisma.subscriptionEvent.create({
-                data: {
-                  userId: u.id,
-                  eventType: "upgraded",
-                  tier: stripeData.stripeTier,
-                  stripeEventId: stripeData.stripeSubscriptionId,
-                  metadata: { action: "auto_sync_on_load", previousTier },
-                },
-              }).catch(() => {}); // non-fatal
-            }
-            // Update in-memory so the response reflects the fix immediately
-            u.subscriptionTier = stripeData.stripeTier || u.subscriptionTier;
-            u.stripeSubscriptionId = stripeData.stripeSubscriptionId;
-            if (needsExpiryUpdate) u.accessExpiresAt = stripeData.accessExpiresAt;
-            if (needsSeatUpdate) u.subscriptionSeatLimit = stripeData.subscriptionSeatLimit;
-          })
-        );
-      }
-    }
-    // Run all DB updates in parallel, don't let failures block the response
-    await Promise.allSettled(syncPromises);
-
-    // ── 5. Build response — merged DB + Stripe data ───────────────────────
+    // Keep the list read-only. Stripe webhooks and reconciliation apply
+    // changes so an older list snapshot cannot undo a cancellation.
     const dbCustomerIds = new Set(dbUsers.map((u) => u.stripeCustomerId).filter(Boolean));
 
     const mergedUsers = dbUsers.map((u) => {
       const stripeData = u.stripeCustomerId ? stripeByCustomer.get(u.stripeCustomerId) : null;
       const syncIssue = stripeData
-        ? stripeData.stripeTier && stripeData.stripeTier !== u.subscriptionTier
-          ? `DB tier "${u.subscriptionTier}" ≠ Stripe tier "${stripeData.stripeTier}"`
+        ? stripeData.stripeSubscriptionId !== u.stripeSubscriptionId ||
+          (stripeData.stripeTier && stripeData.stripeTier !== u.subscriptionTier) ||
+          (stripeData.subscriptionSeatLimit !== undefined && stripeData.subscriptionSeatLimit !== u.subscriptionSeatLimit) ||
+          (stripeData.accessExpiresAt && (!u.accessExpiresAt ||
+            Math.abs(u.accessExpiresAt.getTime() - stripeData.accessExpiresAt.getTime()) > 60_000))
+          ? "Stripe subscription details differ from the saved account details"
           : null
         : u.subscriptionTier !== "free"
         ? "Active in DB but no Stripe subscription found"
@@ -664,20 +626,6 @@ export const getSubscribedUsers = async (req, res) => {
           })
         : null;
 
-      // Auto-link if email matched but customer ID wasn't stored
-      if (dbMatch && !dbMatch.stripeCustomerId) {
-        await prisma.systemUser.update({
-          where: { id: dbMatch.id },
-          data: {
-            stripeCustomerId: customerId,
-            stripeSubscriptionId: stripeData.stripeSubscriptionId,
-            ...(stripeData.stripeTier && { subscriptionTier: stripeData.stripeTier }),
-            ...(stripeData.accessExpiresAt && { accessExpiresAt: stripeData.accessExpiresAt }),
-            subscriptionSeatLimit: stripeData.subscriptionSeatLimit,
-          },
-        }).catch(() => {}); // non-fatal
-      }
-
       const stripeOnlyExpired =
         stripeData.accessExpiresAt != null &&
         new Date(stripeData.accessExpiresAt).getTime() < Date.now();
@@ -702,9 +650,9 @@ export const getSubscribedUsers = async (req, res) => {
         stripeCurrentPeriodEnd: stripeData.stripeCurrentPeriodEnd,
         source: dbMatch ? "partial" : "stripe_only",
         syncIssue: dbMatch
-          ? `Auto-linked: ${stripeData.stripeEmail} (was missing stripeCustomerId)`
+          ? `Stripe subscription not linked to ${stripeData.stripeEmail}`
           : `Paid Stripe subscriber not in DB: ${stripeData.stripeEmail}`,
-        outOfSync: !dbMatch, // partial ones got auto-fixed above
+        outOfSync: true,
       });
     }
 
@@ -738,13 +686,13 @@ export const getSubscribedUsers = async (req, res) => {
       }).length,
       outOfSync: allUsers.filter((u) => u.outOfSync).length,
       stripeOnly: stripeOnlyUsers.filter((u) => u.source === "stripe_only").length,
-      autoSynced: syncPromises.length,
+      autoSynced: 0,
       tierCounts,
     };
 
     return res.json(formatApiResponse({
       status: 200,
-      message: `Subscribed users retrieved. Auto-synced ${syncPromises.length} record(s).`,
+      message: "Subscribed users retrieved.",
       data: { subscribedUsers: allUsers, summary },
     }));
   } catch (error) {

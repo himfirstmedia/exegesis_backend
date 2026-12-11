@@ -8,13 +8,13 @@ jest.mock("stripe", () => {
 });
 
 const mockReceiptCreate = jest.fn();
-const mockReceiptDelete = jest.fn();
 
 jest.mock("../../config/db.js", () => ({
   prisma: {
+    $transaction: jest.fn(callback => callback(require("../../config/db.js").prisma)),
+    $executeRaw: jest.fn(),
     stripeWebhookReceipt: {
-      create: mockReceiptCreate,
-      delete: mockReceiptDelete,
+      createMany: mockReceiptCreate,
     },
     subscriptionEvent: {
       create: jest.fn(),
@@ -63,8 +63,7 @@ describe("Stripe webhook idempotency", () => {
     require("../../config/db.js").prisma.systemUser.findUnique.mockReset();
     process.env.STRIPE_SECRET_KEY = "sk_test_dummy";
     mockConstructEvent.mockReturnValue(makeEvent());
-    mockReceiptCreate.mockResolvedValue({ id: "evt_123" });
-    mockReceiptDelete.mockResolvedValue({ id: "evt_123" });
+    mockReceiptCreate.mockResolvedValue({ count: 1 });
   });
 
   it("claims the event before processing it", async () => {
@@ -75,7 +74,8 @@ describe("Stripe webhook idempotency", () => {
     );
 
     expect(mockReceiptCreate).toHaveBeenCalledWith({
-      data: { id: "evt_123", eventType: "customer.subscription.deleted" },
+      data: [{ id: "evt_123", eventType: "customer.subscription.deleted" }],
+      skipDuplicates: true,
     });
   });
 
@@ -93,9 +93,8 @@ describe("Stripe webhook idempotency", () => {
   });
 
   it("skips a duplicate delivery instead of applying it twice", async () => {
-    const duplicate = new Error("Unique constraint failed");
-    duplicate.code = "P2002";
-    mockReceiptCreate.mockRejectedValue(duplicate);
+    const { prisma } = require("../../config/db.js");
+    mockReceiptCreate.mockResolvedValue({ count: 0 });
 
     const res = makeRes();
     await handleStripeWebhook(
@@ -106,10 +105,10 @@ describe("Stripe webhook idempotency", () => {
     expect(res.statusCode).toBe(200);
     expect(res.body).toEqual({ received: true, duplicate: true });
     // The event must not be processed a second time.
-    expect(mockReceiptDelete).not.toHaveBeenCalled();
+    expect(prisma.systemUser.findUnique).not.toHaveBeenCalled();
   });
 
-  it("releases the claim when processing fails so Stripe can retry", async () => {
+  it("rejects the whole transaction when processing fails so Stripe can retry", async () => {
     const { prisma } = require("../../config/db.js");
     prisma.systemUser.findUnique.mockRejectedValue(new Error("database down"));
 
@@ -120,14 +119,14 @@ describe("Stripe webhook idempotency", () => {
     );
 
     expect(res.statusCode).toBe(500);
-    expect(mockReceiptDelete).toHaveBeenCalledWith({
-      where: { id: "evt_123" },
-    });
+    await expect(prisma.$transaction.mock.results[0].value).rejects.toThrow("database down");
   });
 
-  it("does not release the claim when processing succeeds", async () => {
+  it("commits the receipt with the subscription changes", async () => {
     const { prisma } = require("../../config/db.js");
-    prisma.systemUser.findUnique.mockResolvedValue(null);
+    prisma.systemUser.findUnique.mockResolvedValue({
+      id: "user_1", stripeSubscriptionId: "sub_1", subscriptionTier: "family_monthly",
+    });
 
     const res = makeRes();
     await handleStripeWebhook(
@@ -136,7 +135,12 @@ describe("Stripe webhook idempotency", () => {
     );
 
     expect(res.statusCode).toBe(200);
-    expect(mockReceiptDelete).not.toHaveBeenCalled();
+    expect(prisma.systemUser.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: { subscriptionTier: "free", stripeSubscriptionId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 },
+    }));
+    expect(prisma.subscriptionEvent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ eventType: "cancelled", stripeEventId: "evt_123" }),
+    }));
   });
 
   it("does not revoke access when Stripe reports deletion of an unlinked subscription", async () => {
