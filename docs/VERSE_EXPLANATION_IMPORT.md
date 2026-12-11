@@ -26,4 +26,17 @@ npm run import:verse-explanations -- --file ./chapter.txt \
 
 With `--apply`, the CLI displays the full preview and configured destination, then asks you to type `yes`. Any other answer cancels before connecting to the database. Railway works directly from `DATABASE_URL` without an extra flag. Unattended execution requires an explicit `--yes` in addition to `--apply`.
 
-Apply uses the same save service as the admin editor. It creates only new explanations, skips existing matches, and verifies each created entry against the document. A failure stops the batch; previously verified entries stay saved and are skipped when resuming. Review any reported readback mismatch before resuming. The CLI does not edit existing explanations or publish anything during preview.
+Apply uses the same save service as the admin editor. It creates only new explanations, skips existing references without overwriting them, and verifies each newly created entry against the document. The `Existing reference #…; skipped (not overwritten)` message means that verse key already exists; it does not mean the current document was imported or compared with the stored content. A failure stops the batch; previously verified entries stay saved and are skipped when resuming. Review any reported readback mismatch before resuming. The CLI does not edit existing explanations or publish anything during preview.
+
+## Audit stored explanation coverage
+
+Run the BSB coverage audit from `backend/`:
+
+```bash
+npm run report:verse-explanations
+npm run report:verse-explanations -- --book 'Psalms, Judges' --missing
+npm run report:verse-explanations -- --partial
+npm run report:verse-explanations -- --json
+```
+
+Coverage is checked against every actual verse number in the bundled `EnglishBereanBible.xml`. A chapter is complete only when all BSB verses in that chapter have an explanation; a book is complete only when every chapter is complete. Verse ranges stored as a single explanation are expanded for coverage. This is independent of import order and reports the exact missing BSB verse ranges, as well as references outside the BSB index. Use `--partial` to show only chapters that already contain at least one explanation but still have gaps; use `--missing` for every incomplete chapter, including chapters with no explanations yet.

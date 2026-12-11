@@ -47,9 +47,10 @@ export function parseExplanationReference(text) {
   return { bookName, chapter, verseNumber, verseEnd };
 }
 
-// Index the bundled BSB by actual verse number, not by chapter length (some
-// editions skip numbers). Load it once per import, without a database or API.
-export function buildVerseIndex(xml) {
+// Parse the bundled BSB into book → chapter → verse text. Kept separate from
+// buildVerseIndex so coverage tooling and test fixtures can reuse the parser
+// without requiring a complete 66-book edition.
+export function parseVerseIndex(xml) {
   const books = new Map();
   for (const [, book, contents] of xml.matchAll(/<book number="(\d+)"[^>]*>([\s\S]*?)<\/book>/g)) {
     const chapters = new Map();
@@ -59,6 +60,13 @@ export function buildVerseIndex(xml) {
         .map(([, number, value]) => [Number(number), value])));
     }
   }
+  return books;
+}
+
+// Index the bundled BSB by actual verse number, not by chapter length (some
+// editions skip numbers). Load it once per import, without a database or API.
+export function buildVerseIndex(xml) {
+  const books = parseVerseIndex(xml);
   if (books.size !== CANONICAL_BOOK_ORDER.length || books.has(undefined)) throw new Error('Could not read the bundled BSB verse index.');
   const isVerse = ({ bookName, chapter, verseNumber, verseEnd }) => {
     const numbers = books.get(bookName)?.get(chapter);
@@ -393,7 +401,7 @@ function parseEntry(reference, lines, isVerse) {
   // An unlabeled cross reference inherits the explicitly declared study edition.
   // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
   const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(${bsbSuffixLoose})?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
-  const crossReferences = positions[12] === null ? [] : labeledItems(fields.crossReferences, crossHeading,
+  const crossReferences = positions[12] === null || !fields.crossReferences.trim() ? [] : labeledItems(fields.crossReferences, crossHeading,
     ([, heading, edition], body) => {
       const label = `${heading}${edition ?? ''}`;
       const stripEdition = text => text.replace(/^(?:BSB|Berean Standard Bible):[ \t]*/i, '').trim();

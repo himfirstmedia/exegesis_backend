@@ -15,6 +15,7 @@
     "check:ui-packs": "node scripts/extract-ui-pack-sources.mjs --check",
     "build:ui-packs": "node scripts/build-ui-packs.mjs",
     "import:verse-explanations": "node scripts/import-verse-explanations.mjs",
+    "report:verse-explanations": "node scripts/report-verse-explanation-coverage.mjs",
     "build:email-packs": "node scripts/build-email-packs.mjs",
     "build:number-packs": "node scripts/build-number-packs.mjs",
     "build:book-packs": "node scripts/build-book-packs.mjs",

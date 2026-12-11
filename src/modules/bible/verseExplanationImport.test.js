@@ -336,6 +336,12 @@ test('imports a verse that omits the cross-reference section', () => {
   expect(entry.crossReferences).toEqual([]);
 });
 
+test('allows an explicitly empty cross-reference section', () => {
+  const text = document().replace(/(?<=\nCross References\n)[\s\S]*?(?=\nFinal Thoughts)/, '');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.crossReferences).toEqual([]);
+});
+
 test('accepts surface and transliteration word headings with stray parentheses', () => {
   const text = document().replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
     'Strong’s Concordance Word Study',

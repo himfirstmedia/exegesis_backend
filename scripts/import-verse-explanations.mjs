@@ -183,7 +183,7 @@ async function apply(entries, args, url, signal) {
       const existing = await findExisting();
       if (existing) {
         skipped++;
-        console.log(`[${label}] Skipped existing #${existing.id}`);
+        console.log(`[${label}] Existing reference #${existing.id}; skipped (not overwritten).`);
         continue;
       }
       if (signal.aborted) break;
@@ -193,7 +193,7 @@ async function apply(entries, args, url, signal) {
         const concurrent = saved.status === 409 ? await findExisting() : null;
         if (concurrent) {
           skipped++;
-          console.log(`[${label}] Skipped existing #${concurrent.id}`);
+          console.log(`[${label}] Existing reference #${concurrent.id}; skipped (not overwritten).`);
           continue;
         }
         throw new Error(`[${label}] ${saved.message} Run again to resume; existing records are skipped.`);
