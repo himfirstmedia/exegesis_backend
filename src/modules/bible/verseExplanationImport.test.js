@@ -342,6 +342,20 @@ test('allows an explicitly empty cross-reference section', () => {
   expect(entry.crossReferences).toEqual([]);
 });
 
+test('accepts a note after an original-language Strong’s reference', () => {
+  const text = document().replace(
+    /Named \(H7121 – Qara\)/,
+    "Named – Hebrew: qara (קָרָא) – Strong's H7121, with the prefix kaph",
+  );
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies[0]).toMatchObject({
+    surfaceText: 'Named - qara',
+    strongsId: 'H7121',
+    customDefinition: expect.stringContaining('with the prefix kaph'),
+  });
+  expect(entry.wordStudies[0].customDefinition).toContain('Hebrew: קָרָא');
+});
+
 test('accepts surface and transliteration word headings with stray parentheses', () => {
   const text = document().replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
     'Strong’s Concordance Word Study',

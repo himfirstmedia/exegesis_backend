@@ -159,6 +159,10 @@ const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
 const surfaceIdParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})\s*\((.+)\):?$`, 'i');
 const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*:\s*(.*))?$`, 'i');
+// A heading may add a short note after the Strong's reference instead of
+// ending there, for example "Hebrew: ka'asher (...) – Strong's H834, with
+// the prefix kaph". Keep the note with the definition rather than dropping it.
+const originalLanguageNote = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*[-–—]\s*${strongsLabel}\s+(${strongIdList})\s*,\s*(.+)$`, 'i');
 const originalLanguageInline = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(?:(Hebrew|Greek)\s*:\s*)?(.+?)\s*\(([^()]+)\)\s*,\s*${strongsLabel}\s+(${strongIdList})(?:\s*:\s*(.*))?$`, 'i');
 const surfaceTransliterationId = new RegExp(String.raw`^([^-–—]+?)(?:\s*[-–—]\s*|\s+)\(?${strongsLabel}\s+(${strongIdList})\)?\s*=?\s*$`, 'i');
 const transliterationThenId = new RegExp(String.raw`^([^,]+?)\s+[-–—]\s+${strongsLabel}\s+(${strongIdList})$`, 'i');
@@ -195,6 +199,11 @@ function wordHeading(title) {
   if (originalParenthetical) {
     const [, surface, , transliteration, ids, inline] = originalParenthetical;
     return [surface, ids, transliteration.trim(), undefined, inline?.trim()];
+  }
+  const originalNote = originalLanguageNote.exec(name);
+  if (originalNote) {
+    const [, surface, language, transliteration, original, ids, note] = originalNote;
+    return [surface, ids, transliteration.trim(), `${language}: ${original.trim()}`, note.trim()];
   }
   const components = name.split(/(?<=\))\s*(\/|\band\b)\s*/i);
   if (components.length > 1) {
