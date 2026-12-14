@@ -23,7 +23,7 @@ import {
   withContentLanguage,
 } from "../../utils/contentLanguage.js";
 import { sharedStudyReaders } from "../shared-study/client.js";
-import { hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
+import { deleteUnusedStudies, hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
 import { parseStrongsIds, strongsText } from "../shared-study/normalization.js";
 import { invalidateVerseExplanationCache } from "../ai/service.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
@@ -2681,10 +2681,11 @@ export const deleteVerseExplanation = async (data, userId) => {
   const { id } = data;
   if (!id) return { status: 400, message: "Explanation ID is required" };
 
-  const existing = await prisma.verseExplanation.findUnique({
-    where: { id: BigInt(id) },
+  const existing = await prisma.$transaction(async tx => {
+    const deleted = await tx.verseExplanation.delete({ where: { id: BigInt(id) } });
+    if (deleted.sharedStudyId != null) await deleteUnusedStudies(tx, { id: deleted.sharedStudyId });
+    return deleted;
   });
-  await prisma.verseExplanation.delete({ where: { id: BigInt(id) } });
   await invalidateVerseExplanationLists();
   if (existing) {
     const chapterNumber = Number(existing.chapter);

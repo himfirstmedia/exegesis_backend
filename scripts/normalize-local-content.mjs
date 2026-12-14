@@ -61,7 +61,9 @@ async function run(tx) {
   for (const group of groups.values()) {
     const ref = await passage(group.passage); await edition(group.edition);
     const identity = { passageId: ref.id, bibleEditionId: group.edition, languageCode: group.language };
-    const old = await tx.passageStudy.findUnique({ where: { passageId_bibleEditionId_languageCode: identity } });
+    const old = await tx.passageStudy.findUnique({
+      where: { passageId_bibleEditionId_languageCode_explanationOnly: { ...identity, explanationOnly: false } },
+    });
     const alreadyMigrated = group.members.every(source => receipts.has(`${source.type}:${source.row.id}`));
     let study = old;
     if (old && !alreadyMigrated) throw new Error('Existing shared study needs explicit reconciliation; refusing overwrite');

@@ -777,6 +777,7 @@ model PassageStudy {
   passageId BigInt @map("passage_id")
   bibleEditionId String @map("bible_edition_id")
   languageCode String @default("en") @map("language_code")
+  explanationOnly Boolean @default(false) @map("explanation_only")
   status SharedStudyStatus @default(DRAFT)
   introduction String? @db.Text
   explanation String? @db.Text
@@ -799,7 +800,7 @@ model PassageStudy {
   devotions DailyDevotion[]
   explanations VerseExplanation[]
   sources StudyMigrationSource[]
-  @@unique([passageId, bibleEditionId, languageCode])
+  @@unique([passageId, bibleEditionId, languageCode, explanationOnly], map: "passage_studies_identity_key")
   @@map("passage_studies")
 }
 

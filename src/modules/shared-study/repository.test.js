@@ -1,4 +1,4 @@
-const { hydrateStudies, projectStudy, studyDocument, writeStudy } = require('./repository.js');
+const { deleteUnusedStudies, hydrateStudies, projectStudy, studyDocument, writeStudy } = require('./repository.js');
 
 const study = (extra = {}) => ({
   id: 12n, version: 3, introduction: 'Introduction', explanation: 'Explanation', application: 'Application',
@@ -114,13 +114,40 @@ test('a reference-only move carries the original study and children to verse 18 
   expect(tx.verseExplanation.update).toHaveBeenCalledWith({ where: { id: 42n }, data: { sharedStudyId: 23n } });
 });
 
-test('does not silently adopt conflicting content from a still-linked daily verse', async () => {
-  const tx = transaction(study({ _count: { explanations: 0, dailyVerses: 1, devotions: 0 } }));
+test.each([
+  { dailyVerses: 2, devotions: 0 },
+  { dailyVerses: 0, devotions: 1 },
+])('re-adding a deleted explanation leaves linked daily content unchanged (%j)', async dailyLinks => {
+  const tx = transaction(null);
+  tx.passageStudy.findUnique.mockResolvedValueOnce(study({ _count: { explanations: 0, ...dailyLinks } }));
+  tx.passageStudy.create = jest.fn().mockResolvedValue({ id: 13n, version: 1 });
   tx.verseExplanation = { update: jest.fn() };
   await expect(writeStudy(tx, 'explanation', source({ exegesis: { explanationText: 'Different explanation' } })))
-    .rejects.toMatchObject({ status: 409, issues: expect.arrayContaining(['explanation']) });
+    .resolves.toEqual({ id: 13n, version: 1 });
+  expect(tx.passageStudy.create).toHaveBeenCalledWith({ data: expect.objectContaining({
+    explanationOnly: true, explanation: 'Different explanation',
+  }) });
   expect(tx.passageStudy.updateMany).not.toHaveBeenCalled();
-  expect(tx.verseExplanation.update).not.toHaveBeenCalled();
+  expect(tx.verseExplanation.update).toHaveBeenCalledWith({ where: { id: 1n }, data: { sharedStudyId: 13n } });
+});
+
+test('editing an explanation-only study checks its own version', async () => {
+  const tx = transaction(study());
+  tx.passageStudy.findUnique.mockResolvedValueOnce(study()).mockResolvedValueOnce(
+    study({ id: 13n, explanationOnly: true }),
+  );
+  await expect(writeStudy(tx, 'explanation', source({ sharedStudyId: 13n }), {
+    allowSharedEdit: true, expectedVersion: 2,
+  })).rejects.toMatchObject({ status: 409, issues: ['version'] });
+  expect(tx.passageStudy.updateMany).not.toHaveBeenCalled();
+});
+
+test('cleanup is limited to studies without live links or migration receipts', async () => {
+  const tx = { passageStudy: { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) } };
+  await expect(deleteUnusedStudies(tx, { id: 12n })).resolves.toEqual({ count: 1 });
+  expect(tx.passageStudy.deleteMany).toHaveBeenCalledWith({
+    where: { id: 12n, explanations: { none: {} }, dailyVerses: { none: {} }, devotions: { none: {} }, sources: { none: {} } },
+  });
 });
 
 test('a metadata-only attachment preserves richer existing content without replacing children', async () => {

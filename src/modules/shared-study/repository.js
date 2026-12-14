@@ -108,9 +108,17 @@ async function ensurePassage(tx, identity) {
   return tx.scripturePassage.upsert({ where: { bookId_startChapter_startVerse_endChapter_endVerse: identity }, update: {}, create: identity });
 }
 
+const sourceLinks = { explanations: true, dailyVerses: true, devotions: true };
+const noStudyLinks = { explanations: { none: {} }, dailyVerses: { none: {} }, devotions: { none: {} } };
+
+/** Delete only studies with neither a live source nor an audit receipt. Children cascade. */
+export function deleteUnusedStudies(tx, where) {
+  return tx.passageStudy.deleteMany({ where: { ...where, ...noStudyLinks, sources: { none: {} } } });
+}
+
 /** Must be called inside the caller's transaction, after its legacy-compatible
  * write and before commit. Shared edits require an explicit expected version;
- * merely attaching a new source may only fill missing/equal content. */
+ * attaching a new source may only fill missing/equal shared content. */
 export async function writeStudy(tx, type, source, { expectedVersion, allowSharedEdit = false, referenceOnly = false } = {}) {
   const table = { explanation: 'verseExplanation', verse: 'dailyVerse', devotion: 'dailyDevotion' }[type];
   if (!table) throw new SharedStudyError('Unsupported study source', [type], 400);
@@ -130,11 +138,27 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
   const ref = await ensurePassage(tx, passage);
   await tx.bibleEdition.upsert({ where: { id: edition }, update: {}, create: { id: edition, name: edition } });
   const identity = { passageId: ref.id, bibleEditionId: edition, languageCode: language };
-  const sourceLinks = { explanations: true, dailyVerses: true, devotions: true };
-  let existing = await tx.passageStudy.findUnique({
-    where: { passageId_bibleEditionId_languageCode: identity },
+  const findStudy = explanationOnly => tx.passageStudy.findUnique({
+    where: { passageId_bibleEditionId_languageCode_explanationOnly: { ...identity, explanationOnly } },
     include: type === 'explanation' ? { ...studyInclude, _count: { select: sourceLinks } } : studyInclude,
   });
+  let explanationOnly = false;
+  let existing = await findStudy(false);
+  if (type === 'explanation' && !referenceOnly) {
+    const unlinked = source.sharedStudyId == null;
+    // A deleted explanation may have left a study still in use by daily content.
+    // Keep the new explanation separate if its draft would change that content.
+    const dailyStudyConflict = unlinked && existing?._count?.explanations === 0 &&
+      (existing._count.dailyVerses || existing._count.devotions) &&
+      mergeStudy(studyDocument(existing), incoming).conflicts.length > 0;
+    if (dailyStudyConflict || (!unlinked && existing?.id !== source.sharedStudyId)) {
+      const separate = await findStudy(true);
+      if (dailyStudyConflict || separate?.id === source.sharedStudyId) {
+        explanationOnly = true;
+        existing = separate;
+      }
+    }
+  }
   let moving = false;
   let movedDocument;
   if (linkedReferenceOnly) {
@@ -146,6 +170,10 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
       throw new SharedStudyError('Shared study changed; reload before saving', ['version']);
     }
     movedDocument = studyDocument(original);
+    if (original.explanationOnly) {
+      explanationOnly = true;
+      existing = await findStudy(true);
+    }
     if (!existing && original.bibleEditionId === edition && original.languageCode === language &&
         original._count.explanations === 1 && !original._count.dailyVerses && !original._count.devotions) {
       // Move the canonical study itself: its content, child IDs, and audit
@@ -193,7 +221,7 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
     const update = await tx.passageStudy.updateMany({
       where: {
         id: existing.id, version: existing.version,
-        ...(reuseDetached ? { explanations: { none: {} }, dailyVerses: { none: {} }, devotions: { none: {} } } : {}),
+        ...(reuseDetached ? noStudyLinks : {}),
         ...(moving ? {
           explanations: { some: { id: source.id }, every: { id: source.id } },
           dailyVerses: { none: {} }, devotions: { none: {} },
@@ -204,7 +232,7 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
     if (update.count !== 1) throw new SharedStudyError('Shared study changed; reload before saving', ['version']);
     saved = { id: existing.id, version: existing.version + 1 };
   } else {
-    saved = await tx.passageStudy.create({ data: { ...identity, ...scalars, status: 'REVIEW' } });
+    saved = await tx.passageStudy.create({ data: { ...identity, explanationOnly, ...scalars, status: 'REVIEW' } });
   }
   const changed = field => !previous || !same(previous[field], document[field]);
   for (const [field, table] of [['takeaways', 'studyTakeaway'], ['practicalApplications', 'studyPracticalApplication'], ['themes', 'studyTheme']]) {
