@@ -27,6 +27,17 @@ test('builds bounded batches, checkpoints, compresses final object and publishes
   expect(completeUiPack(final[1], 'fr')).toBe(true);
   expect(calls.at(-1)[0]).toBe(uiPackKeys('fr').manifest);
 });
+test('staging touches only new revision keys and rejects mismatched immutable files', async () => {
+  const stagedPack = fixture('fr');
+  await buildUiPack('fr', undefined, { stagedPack });
+  const keys = uiPackKeys('fr');
+  expect(writeUiPackObject.mock.calls.map(([key]) => key)).toEqual([keys.final, keys.manifest]);
+  expect(translateBatch).not.toHaveBeenCalled();
+  readUiPackObject.mockResolvedValue(fixture('fr'));
+  stagedPack.translations[0] += '!';
+  await expect(buildUiPack('fr', undefined, { stagedPack })).rejects.toThrow('immutable');
+  expect(writeUiPackObject).toHaveBeenCalledTimes(2);
+});
 test('reuses complete packs without invoking providers', async () => {
   readUiPackObject.mockResolvedValue(fixture('fr'));
   expect((await buildUiPack('fr')).reused).toBe(true);

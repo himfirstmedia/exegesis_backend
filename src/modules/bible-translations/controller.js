@@ -320,7 +320,7 @@ export const getChapterRangeVerses = async (req, res) => {
 export const listChapterHeadings = async (req, res) => {
   try {
     const { translationId } = req.params;
-    const { bookName, chapter, lang = "en" } = req.body;
+    const { bookName, chapter, lang = req.query?.lang || "en" } = req.body;
 
     if (!translationId) {
       return res.status(400).json({
@@ -356,7 +356,7 @@ export const listChapterHeadings = async (req, res) => {
 export const listBookHeadings = async (req, res) => {
   try {
     const { translationId } = req.params;
-    const { bookName, lang = "en" } = req.body;
+    const { bookName, lang = req.query?.lang || "en" } = req.body;
 
     if (!translationId) {
       return res.status(400).json({

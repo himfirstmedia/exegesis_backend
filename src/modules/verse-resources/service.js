@@ -4,6 +4,8 @@ import { prisma } from '../../config/db.js';
 import { cache } from '../../services/cacheService.js';
 import { getVerse, getCatalog } from '../bible-translations/service.js';
 import { normalizeLanguage, translateMany, translateResult } from '../../utils/translator.js';
+import { localizeBookNames } from '../../utils/localizedBookNames.js';
+import { withWordStudyGloss } from '../strongs/surfaceText.js';
 import { sharedStudyReaders } from '../shared-study/client.js';
 import { strongsText } from '../shared-study/normalization.js';
 
@@ -593,15 +595,36 @@ export async function translateResourceData(resource, lang) {
     addText(item.title, value => { item.title = value; });
     addText(item.text, value => { item.text = value; });
   });
+  const addReference = item => {
+    if (item.ref) item.displayReference = localizeBookNames(item.ref, target);
+    if (item.bookName) item.displayBookName = localizeBookNames(item.bookName, target);
+  };
+  const addGloss = item => {
+    const heading = item.surfaceText || item.word;
+    if (!heading || heading === item.transliteration || heading === item.originalWord || heading === item.strongs) return;
+    const { surfaceTextGloss, surfaceTextOriginal } = withWordStudyGloss(item);
+    if (surfaceTextOriginal) item.surfaceTextOriginal = surfaceTextOriginal;
+    addText(surfaceTextGloss, value => { item.surfaceTextGloss = value; });
+  };
+  resource.verseReferences?.forEach(item => {
+    addReference(item);
+    addGloss(item);
+    addText(item.definition, value => { item.definition = value; });
+  });
   resource.crossReferences?.forEach((item) => {
+    addReference(item);
     addText(item.text, value => { item.text = value; });
     addText(item.commentary, value => { item.commentary = value; });
   });
   resource.wordStudies?.forEach((item) => {
+    addGloss(item);
+    addText(item.partOfSpeech, value => { item.partOfSpeech = value; });
+    addText(item.fullDefinition, value => { item.fullDefinition = value; });
     addText(item.meaning, value => { item.meaning = value; });
     addText(item.definition, value => { item.definition = value; });
   });
   resource.dictionaryTerms?.forEach((item) => {
+    addText(item.term, value => { item.displayTerm = value; });
     addText(item.definition, value => { item.definition = value; });
     addText(item.description, value => { item.description = value; });
   });
@@ -609,6 +632,7 @@ export async function translateResourceData(resource, lang) {
     addText(item.translation, value => { item.translation = value; });
   });
   resource.dictionary?.forEach((item) => {
+    addText(item.term, value => { item.displayTerm = value; });
     addText(item.definition, value => { item.definition = value; });
     addText(item.description, value => { item.description = value; });
   });
@@ -643,6 +667,7 @@ export async function translateResourceData(resource, lang) {
     addText(tool.label, value => { tool.label = value; });
     addText(tool.description, value => { tool.description = value; });
     tool.studyToolWords?.forEach((word) => {
+      addGloss(word);
       addText(word.adminExplanation, value => { word.adminExplanation = value; });
       if (word.strongs) {
         addText(word.strongs.shortDefinition, value => { word.strongs.shortDefinition = value; });
@@ -653,7 +678,7 @@ export async function translateResourceData(resource, lang) {
   });
 
   const translated = await translateMany(entries.map(entry => entry.value), target);
-  entries.forEach((entry, index) => entry.setValue(translated[index]));
+  entries.forEach((entry, index) => entry.setValue(translated[index] || entry.value));
   return resource;
 }
 

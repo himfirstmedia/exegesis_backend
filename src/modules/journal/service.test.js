@@ -15,6 +15,7 @@ import {
 
 jest.mock("../../config/db.js", () => ({
   prisma: {
+    strongsDictionary: { findMany: jest.fn() },
     journalEntry: {
       findMany: jest.fn(),
       findFirst: jest.fn(),
@@ -41,7 +42,8 @@ describe("journal public content translation", () => {
   beforeEach(() => {
     jest.clearAllMocks();
     translateMany.mockImplementation(async (texts, lang) =>
-      texts.map((text) => `${lang}:${text}`),
+      texts.map((text) => text.startsWith("Bible study tag: [")
+        ? text.replace("[", `[${lang}:`) : `${lang}:${text}`),
     );
   });
 
@@ -163,8 +165,9 @@ describe("journal public content translation", () => {
       "Give me wisdom.",
       "Patience matters.",
       "Listen first.",
-      "faith,trust",
-    ], "hi", { throwOnFailure: true, retryUnchanged: true });
+    ], "hi", { throwOnFailure: true, retryUnchanged: true, qualityRetry: true });
+    expect(translateMany).toHaveBeenCalledWith(["Bible study tag: [faith]", "Bible study tag: [trust]"], "hi",
+      { source: "auto", preferGoogle: true, qualityRetry: true });
     expect(result.returnData).toMatchObject({
       id: 21,
       title: "hi:A faithful day",
@@ -172,12 +175,15 @@ describe("journal public content translation", () => {
       contentLanguage: "hi",
       category: "reflection",
       bookName: "John",
+      tags: "faith,trust",
+      displayTags: ["hi:faith", "hi:trust"],
+      displayTagLanguage: "hi",
     });
     expect(source.title).toBe("A faithful day");
     expect(source).not.toHaveProperty("contentLanguage");
   });
 
-  test("translates only card copy when listing journal entries", async () => {
+  test("translates card copy and tag labels when listing journal entries", async () => {
     prisma.journalEntry.findMany.mockResolvedValue([{
       id: 31n,
       title: "A faithful day",
@@ -199,13 +205,92 @@ describe("journal public content translation", () => {
     expect(translateMany).toHaveBeenCalledWith(
       ["A faithful day", "I learned to trust God."],
       "fr",
-      { throwOnFailure: true, retryUnchanged: true },
+      { throwOnFailure: true, retryUnchanged: true, qualityRetry: true },
     );
     expect(result.returnData.entries[0]).toMatchObject({
       title: "fr:A faithful day",
       content: "fr:I learned to trust God.",
       prayers: "Give me wisdom.",
       contentLanguage: "fr",
+      tags: "faith,trust",
+      displayTags: ["fr:faith", "fr:trust"],
+    });
+  });
+
+  test("protects mixed-language citations and keeps the entry's scripture metadata canonical", async () => {
+    const source = {
+      id: 34n, bookName: "John", chapter: 3n, verseNumber: 16n,
+      title: "Read Juan 3:16",
+      content: "Mark and I read 창세기1:1 and 1 Jn. 2:3–5 (BSB).",
+      observations: "See Genesis 15:6.",
+    };
+    cache.getOrSet.mockResolvedValue(source);
+    const result = await getJournalEntry({ id: 34, lang: "es" }, "user-1");
+    expect(translateMany.mock.calls[0][0]).toEqual([
+      "Read ZXQPH0QXZ",
+      "Mark and I read ZXQPH0QXZ and ZXQPH1QXZ (BSB).",
+      "See ZXQPH0QXZ.",
+    ]);
+    expect(result.returnData).toMatchObject({
+      title: "es:Read Juan 3:16",
+      content: "es:Mark and I read Génesis 1:1 and 1 Juan 2:3–5 (BSB).",
+      observations: "es:See Génesis 15:6.",
+      bookName: "John", chapter: 3, verseNumber: 16, displayReference: "Juan 3:16",
+    });
+    expect(source.observations).toBe("See Genesis 15:6.");
+  });
+
+  test("localizes citations even when a provider drops a protected reference", async () => {
+    cache.getOrSet.mockResolvedValue({
+      id: 35n, bookName: "Génesis", title: "Génesis",
+      content: "Read Genesis 15:6 and ask Mark.",
+    });
+    translateMany.mockResolvedValueOnce(["A translation without the citation."]);
+    const result = await getJournalEntry({ id: 35, lang: "ko" }, "user-1");
+    expect(result.returnData).toMatchObject({
+      title: "창세기", content: "Read 창세기 15:6 and ask Mark.",
+      contentLanguage: "en", bookName: "Génesis", displayReference: "창세기",
+    });
+  });
+
+  test("returns context-aware studied-word labels without changing the saved words", async () => {
+    const words = [
+      { surfaceText: "LORD", strongsId: "H3068", lemma: "יְהוָה" },
+      { surfaceText: "want", strongsId: "H2637", lemma: "חָסֵר" },
+      { surfaceText: "λόγος", strongsId: "G3056", lemma: "λόγος" },
+    ];
+    const strongsWords = JSON.stringify(words);
+    cache.getOrSet.mockResolvedValue({ id: 37n, strongsWords });
+    prisma.strongsDictionary.findMany.mockResolvedValue([
+      { strongsId: "H3068", shortDefinition: "the proper name of God" },
+      { strongsId: "H2637", shortDefinition: "to lack, to be without" },
+    ]);
+    translateMany.mockResolvedValueOnce(["성경 단어: [여호와]", "성경 단어: [부족하다]"]);
+    const result = await getJournalEntry({ id: 37, lang: "ko" }, "user-1");
+    expect(translateMany.mock.calls[0][0]).toEqual([
+      "Bible word (the proper name of God): [Jehovah]",
+      "Bible word (to lack, to be without): [to lack]",
+    ]);
+    expect(result.returnData).toMatchObject({
+      strongsWords,
+      displayStrongsWordsLanguage: "ko",
+      displayStrongsWords: [
+        { ...words[0], displayLabel: "여호와" },
+        { ...words[1], displayLabel: "부족하다" },
+        words[2],
+      ],
+    });
+  });
+
+  test("preserves the generated Lab title label and localizes standalone study names", async () => {
+    cache.getOrSet.mockResolvedValue({
+      id: 36n, source: "exegesis-lab", bookName: "Psalms",
+      title: "Exegesis: Psalm 23:1–2", content: "이 psalm은 Mark에게 익숙합니다.",
+    });
+    const result = await getJournalEntry({ id: 36, lang: "ko" }, "user-1");
+    expect(translateMany.mock.calls[0][0]).toEqual(["이 ZXQPH0QXZ은 Mark에게 익숙합니다."]);
+    expect(result.returnData).toMatchObject({
+      title: "Exegesis: 시편 23:1–2", content: "ko:이 시편은 Mark에게 익숙합니다.",
     });
   });
 

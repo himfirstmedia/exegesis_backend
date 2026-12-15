@@ -146,6 +146,15 @@ describe("text-to-text translation service", () => {
       .resolves.toMatchObject({ translatedText: ' സമാധാനം ' });
   });
 
+  test('accepts free Google translations that include detected source languages', async () => {
+    process.env.GOOGLE_FREE_TRANSLATE_ENABLE = 'true';
+    global.fetch.mockImplementation(async url => url.startsWith('https://clients5.google.com/')
+      ? jsonResponse([['목자', 'en'], ['믿음', 'es']])
+      : jsonResponse({ error: 'no model' }, 400));
+    const result = await translateBatch({ q: ['Shepherd', 'Fe'], source: 'auto', target: 'ko' });
+    expect(result.translations.map(item => item.translatedText)).toEqual(['목자', '믿음']);
+  });
+
   test('never caches empty output or strict English echoes from the free fallback', async () => {
     process.env.GOOGLE_FREE_TRANSLATE_ENABLE = 'true';
     let output = '';

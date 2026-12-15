@@ -7,6 +7,10 @@ jest.mock("../../config/db.js", () => ({
     },
   },
 }));
+jest.mock("../../utils/translator.js", () => ({
+  normalizeLanguage: lang => lang,
+  translateMany: jest.fn(async () => ["성경공부 태그: [믿음]", "성경공부 태그: [목자]"]),
+}));
 
 const { prisma } = require("../../config/db.js");
 
@@ -68,5 +72,14 @@ describe("ledger suggestions", () => {
     const result = await listBooks("user-1");
 
     expect(result.returnData).toEqual(["John", "Ruth"]);
+  });
+
+  test("returns translated labels while keeping the tag values for filtering", async () => {
+    prisma.journalEntry.findMany.mockResolvedValue([{ tags: "Faith, Shepherd, faith" }]);
+    const { returnData } = await listTags("user-1", "ko");
+    expect(returnData).toEqual([
+      { tag: "Faith", label: "믿음", count: 2 },
+      { tag: "Shepherd", label: "목자", count: 1 },
+    ]);
   });
 });

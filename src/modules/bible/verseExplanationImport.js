@@ -159,10 +159,8 @@ const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
 const surfaceIdParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})\s*\((.+)\):?$`, 'i');
 const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*:\s*(.*))?$`, 'i');
-// A heading may add a short note after the Strong's reference instead of
-// ending there, for example "Hebrew: ka'asher (...) – Strong's H834, with
-// the prefix kaph". Keep the note with the definition rather than dropping it.
-const originalLanguageNote = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*[-–—]\s*${strongsLabel}\s+(${strongIdList})\s*,\s*(.+)$`, 'i');
+// A comma note or a labeled definition may follow the Strong's ID on the same line.
+const originalLanguageNote = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*[-–—]\s*${strongsLabel}\s+(${strongIdList})(?:\s*,\s*(.+)|\s+(Meaning:\s*\S.*))$`, 'i');
 const originalLanguageInline = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(?:(Hebrew|Greek)\s*:\s*)?(.+?)\s*\(([^()]+)\)\s*,\s*${strongsLabel}\s+(${strongIdList})(?:\s*:\s*(.*))?$`, 'i');
 const surfaceTransliterationId = new RegExp(String.raw`^([^-–—]+?)(?:\s*[-–—]\s*|\s+)\(?${strongsLabel}\s+(${strongIdList})\)?\s*=?\s*$`, 'i');
 const transliterationThenId = new RegExp(String.raw`^([^,]+?)\s+[-–—]\s+${strongsLabel}\s+(${strongIdList})$`, 'i');
@@ -202,8 +200,8 @@ function wordHeading(title) {
   }
   const originalNote = originalLanguageNote.exec(name);
   if (originalNote) {
-    const [, surface, language, transliteration, original, ids, note] = originalNote;
-    return [surface, ids, transliteration.trim(), `${language}: ${original.trim()}`, note.trim()];
+    const [, surface, language, transliteration, original, ids, note, meaning] = originalNote;
+    return [surface, ids, transliteration.trim(), `${language}: ${original.trim()}`, (note ?? meaning).trim()];
   }
   const components = name.split(/(?<=\))\s*(\/|\band\b)\s*/i);
   if (components.length > 1) {
@@ -369,8 +367,10 @@ function parseEntry(reference, lines, isVerse) {
       if (crossIndex !== -1 && (index === -1 || index > crossIndex)) return null;
     }
     if (index === -1) {
-      // Cross references are enrichment; some source documents omit them.
-      if (key !== 'crossReferences') missingSections.push(key);
+      // An entry may end with Final Thoughts. A present Takeaways heading
+      // still needs to appear after it.
+      const omittedTakeaways = key === 'takeaways' && !lines.some(line => pattern.test(line.trim()));
+      if (key !== 'crossReferences' && !omittedTakeaways) missingSections.push(key);
       return null;
     }
     previous = index;
@@ -470,7 +470,7 @@ function parseEntry(reference, lines, isVerse) {
       }
       return expandCrossReference(heading, referenceText, commentary, isVerse);
     }, 'BSB cross references').flat().map((reference, sortOrder) => ({ ...reference, sortOrder }));
-  const takeaways = parseList(fields.takeaways, 'takeaways');
+  const takeaways = positions[14] === null ? [] : parseList(fields.takeaways, 'takeaways');
   return {
     ...reference, bibleVersion: 'BSB', createOnly: true, sourceVerseText,
     exegesis: { explanationText: fields.explanation, applicationText: fields.application },

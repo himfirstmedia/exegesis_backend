@@ -1,7 +1,9 @@
 jest.mock('../../services/cacheService.js', () => ({ cache: { get: jest.fn(), set: jest.fn() } }));
 jest.mock('../text-to-text-translation/service.js', () => ({ translateText: jest.fn() }));
+jest.mock('../../utils/translator.js', () => ({ translateText: jest.fn() }));
 import { cache } from '../../services/cacheService.js';
 import { translateText } from '../text-to-text-translation/service.js';
+import { translateText as translateGlossText } from '../../utils/translator.js';
 import { streamReaderTranslation, getReaderChunkCharacters } from './service.js';
 import { buildReaderPlan, splitReaderText } from './plan.js';
 
@@ -208,8 +210,40 @@ it('localizes book names left in translated prose before publishing and caching'
   });
   const patch = events.find(item => item.event === 'patch');
   expect(patch.data.append.explanation).toBe('भजन संहिता 105 gives thanks.');
-  expect(cache.set).toHaveBeenCalledWith('reader-stream', expect.stringContaining('v2:verse-explanation'),
+  expect(cache.set).toHaveBeenCalledWith('reader-stream', expect.stringContaining('v4:verse-explanation'),
     expect.objectContaining({ data: expect.objectContaining({ explanation: 'भजन संहिता 105 gives thanks.' }) }), expect.any(Number));
+});
+
+it('uses gloss translation for a stored daily heading and keeps its canonical fields', async () => {
+  translateGlossText.mockResolvedValue('숫양');
+  const events = [];
+  const row = { word: 'Ram -ayil', surfaceTextGloss: 'Ram', surfaceTextOriginal: 'ayil', strongsId: 'H352' };
+  await streamReaderTranslation({
+    kind: 'daily-verse', source: { wordStudies: JSON.stringify([row]) },
+    fields: ['wordStudies'], language: 'ko',
+    emit: async (event, data) => events.push({ event, data }),
+  });
+  expect(translateGlossText).toHaveBeenCalledWith('Ram', 'ko', expect.objectContaining({
+    preferGoogle: true, requireChanged: true,
+  }));
+  expect(translateText).not.toHaveBeenCalled();
+  const patch = events.find(item => item.event === 'patch');
+  expect(JSON.parse(patch.data.changes.wordStudies)).toEqual([{ ...row, surfaceTextGloss: '숫양' }]);
+  expect(events.at(-1).data.complete).toBe(true);
+});
+
+it('localizes book names embedded mid-sentence and next to target-language particles', async () => {
+  translateText.mockResolvedValue({ translatedText: '모세는 Genesis의 저자이며 창세기 1:1을 기록했습니다.', target: 'ko' });
+  const events = [];
+  await streamReaderTranslation({
+    kind: 'daily-verse',
+    source: { explanation: 'Moses wrote Genesis and recorded Genesis 1:1.' },
+    fields: ['explanation'],
+    language: 'ko',
+    emit: async (event, data) => events.push({ event, data }),
+  });
+  const patch = events.find(item => item.event === 'patch');
+  expect(patch.data.append.explanation).toBe('모세는 창세기의 저자이며 창세기 1:1을 기록했습니다.');
 });
 
 it('does not certify an unchanged English fallback or cache an incomplete document', async () => {

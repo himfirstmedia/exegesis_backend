@@ -36,7 +36,12 @@ export const translateGoogleFree = async (texts, { source = 'auto', target, requ
         if (response.status === 429 || response.status === 403) blockedUntil = Date.now() + 60000;
         throw new AppError(502, `Free Google translation failed (HTTP ${response.status})`);
       }
-      const values = await response.json();
+      const payload = await response.json();
+      // Auto-detection can return [translation, detectedLanguage] for each
+      // input; an explicit source returns translation strings.
+      const values = Array.isArray(payload) && source === 'auto'
+        ? payload.map(value => Array.isArray(value) ? value[0] : value)
+        : payload;
       if (!Array.isArray(values) || values.length !== group.length ||
         values.some((text, index) => typeof text !== 'string' || !text.trim() ||
           (requireChanged && text.trim() === group[index].trim()))) {

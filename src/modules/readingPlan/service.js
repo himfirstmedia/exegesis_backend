@@ -1,4 +1,5 @@
 import { localizeListPreviews } from '../admin/listPreview.js';
+import { localizePlanLabels } from './displayLabels.js';
 import { serializeBigInt } from "../../utils/helpers.js";
 import { prisma } from "../../config/db.js";
 import { generatePlanId } from "../../utils/helpers.js";
@@ -210,7 +211,7 @@ export const getAllReadingPlans = async (data, userId = null, isadmin = false) =
     data: serializeBigInt({
       plans: previewOnly
         ? await localizeListPreviews(plansWithUserProgress, lang, 'plan')
-        : plansWithUserProgress,
+        : await localizePlanLabels(plansWithUserProgress, lang),
       totalCount,
       page: pageNum,
       pageSize: pageSizeNum,
@@ -250,7 +251,7 @@ export const getPlansByCategory = async (data) => {
   return {
     status: 200,
     message: "Reading plans fetched successfully",
-    data: serialized,
+    data: await localizePlanLabels(serialized, lang),
   };
 };
 
@@ -320,12 +321,14 @@ export const getUserProgress = async (userId, lang = 'en') => {
   if (serialized.length > 0 && lang !== 'en') {
     const planTitles = serialized.map((p) => p.readingPlan?.title || '');
     const planDescs = serialized.map((p) => p.readingPlan?.description || '');
-    const [translatedTitles, translatedDescs] = await Promise.all([
+    const [translatedTitles, translatedDescs, localizedPlans] = await Promise.all([
       translateMany(planTitles, lang),
       translateMany(planDescs, lang),
+      localizePlanLabels(serialized.map(row => row.readingPlan), lang),
     ]);
     serialized.forEach((p, i) => {
       if (p.readingPlan) {
+        p.readingPlan = localizedPlans[i];
         p.readingPlan.title = translatedTitles[i] || p.readingPlan.title;
         p.readingPlan.description = translatedDescs[i] || p.readingPlan.description;
       }
@@ -401,10 +404,12 @@ export const getUserPlanProgress = async (data, userId) => {
   const serialized = serializeBigInt(progress);
 
   if (lang !== 'en' && serialized.readingPlan) {
-    const [tTitle, tDesc] = await Promise.all([
+    const [tTitle, tDesc, [localized]] = await Promise.all([
       translateText(serialized.readingPlan.title || '', lang),
       translateText(serialized.readingPlan.description || '', lang),
+      localizePlanLabels([serialized.readingPlan], lang),
     ]);
+    serialized.readingPlan = localized;
     serialized.readingPlan.title = tTitle || serialized.readingPlan.title;
     serialized.readingPlan.description = tDesc || serialized.readingPlan.description;
   }
@@ -1177,7 +1182,7 @@ export const getPlanDetail = async (data, userId = null) => {
   return {
     status: 200,
     message: "Plan detail fetched successfully",
-    data: serializeBigInt(response),
+    data: serializeBigInt((await localizePlanLabels([response], lang))[0]),
   };
 };
 

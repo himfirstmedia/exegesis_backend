@@ -30,8 +30,9 @@ test('reads DB directly, omits private columns, translates quoted verse text whi
   expect(pack.books.Genesis.keyScripture).toEqual([
     { ...row().keyScripture[0], text: 'traduit:In the beginning God created.' },
   ]);
-  // Pure reference lists in Key Verses stay canonical and never reach a provider.
-  expect(pack.books.Genesis.keyVerses).toEqual(row().keyVerses);
+  // Pure reference lists in Key Verses stay canonical in the source and never
+  // reach a provider; the published pack localizes their book names.
+  expect(pack.books.Genesis.keyVerses).toEqual(['Genèse 1:1']);
   expect(pack.books.Genesis.createdBy).toBeUndefined();
   expect(pack.missingBooks).toHaveLength(65);
   const sent = translate.mock.calls.flatMap(([texts]) => texts);
@@ -187,6 +188,22 @@ test('a field-set change tops up only the new fields and reuses already-translat
   expect(sent).not.toContain('The creation of the world.');
   expect(sent).not.toContain('Résumé traduit');
   expect(sent).toContain('In the beginning God created.');
+});
+test('localizes saved translations on reuse, including mid-sentence names and key verses', async () => {
+  const snapshot = makeOverviewSnapshot([row()]);
+  const revision = snapshot.bookRevisions.Genesis;
+  objects.set(overviewBookKey(revision, 'ko'), {
+    complete: true, revision, language: 'ko', fields: translatedOverviewFields,
+    data: { ...snapshot.books.Genesis, summary: '모세는 Genesis의 저자입니다.', keyVerses: ['Genesis 1:1'] },
+  });
+  const provider = jest.fn().mockResolvedValue([]);
+  const result = await buildOverviewPack('ko', { snapshot, translate: provider });
+  const book = objects.get(overviewPackKey(result.revision, 'ko')).books.Genesis;
+  expect(provider).not.toHaveBeenCalled();
+  expect(book.summary).toBe('모세는 창세기의 저자입니다.');
+  expect(book.keyVerses).toEqual(['창세기 1:1']);
+  // Citations remain the stored original edition.
+  expect(book.keyScripture[0].reference).toBe('Genesis 1:1 (KJV)');
 });
 test('an unchanged field set reuses the saved pack without translating again', async () => {
   const snapshot = makeOverviewSnapshot([row()]);

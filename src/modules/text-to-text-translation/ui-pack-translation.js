@@ -2,9 +2,9 @@
 import { validUiText } from './ui-pack-data.js';
 
 const tokenPattern = () => /\{\{?\w+\}?\}|%\d*\$?[sd]|<\/?\w+>/g;
-export function protectUiText(text) {
+export function protectUiText(text, pattern = tokenPattern()) {
   const tokens = [];
-  const protectedText = text.replace(tokenPattern(), token => {
+  const protectedText = text.replace(pattern, token => {
     tokens.push(token);
     return `ZXQPH${tokens.length - 1}QXZ`;
   });

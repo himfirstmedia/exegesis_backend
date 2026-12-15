@@ -67,13 +67,64 @@ describe("daily content translation", () => {
       "AR:Love your neighbor",
     ]);
     expect(JSON.parse(result.wordStudies)).toEqual([
-      { word: "loved", strongs: "G25", definition: "AR:to love" },
+      {
+        word: "AR:loved",
+        strongs: "G25",
+        definition: "AR:to love",
+        surfaceTextGloss: "AR:loved",
+        surfaceTextOriginal: "",
+      },
     ]);
     expect(result.bookName).toBe("John");
     expect(result.reference).toBe("يوحنا 3:16");
     expect(result.bibleVersion).toBe("KJV");
     expect(JSON.parse(result.crossReferences)).toEqual(["رسالة روما 5:8"]);
     expect(result.contentLanguage).toBe("ar");
+  });
+
+  test("translates word-study glosses while keeping transliterations canonical", async () => {
+    const item = {
+      title: "The Light",
+      wordStudies: JSON.stringify([
+        { word: "Saw  ra’ah ", strongs: "H7200", definition: "Means to see." },
+        { word: "Good   tob ", strongs: "H2895", definition: "Means good." },
+        { surfaceText: "Darkness  choshek", strongs: "H2822", definition: "Refers to darkness." },
+        { word: "Give Thanks — יָדָה (yadah)", strongs: "H3034", definition: "To praise." },
+      ]),
+    };
+
+    const result = await translateDailyVerseContent(item, "ko");
+
+    expect(JSON.parse(result.wordStudies)).toEqual([
+      {
+        word: "AR:Saw — ra’ah",
+        strongs: "H7200",
+        definition: "AR:Means to see.",
+        surfaceTextGloss: "AR:Saw",
+        surfaceTextOriginal: "ra’ah",
+      },
+      {
+        word: "AR:Good — tob",
+        strongs: "H2895",
+        definition: "AR:Means good.",
+        surfaceTextGloss: "AR:Good",
+        surfaceTextOriginal: "tob",
+      },
+      {
+        surfaceText: "AR:Darkness — choshek",
+        strongs: "H2822",
+        definition: "AR:Refers to darkness.",
+        surfaceTextGloss: "AR:Darkness",
+        surfaceTextOriginal: "choshek",
+      },
+      {
+        word: "AR:Give Thanks — יָדָה (yadah)",
+        strongs: "H3034",
+        definition: "AR:To praise.",
+        surfaceTextGloss: "AR:Give Thanks",
+        surfaceTextOriginal: "יָדָה (yadah)",
+      },
+    ]);
   });
 
   test("does not mark an unchanged English title as translated", async () => {
@@ -189,7 +240,7 @@ describe("daily content translation", () => {
     expect(translateMany).toHaveBeenCalledWith(
       ["Original", "Original content"],
       "pt",
-      { throwOnFailure: true, retryUnchanged: true },
+      { throwOnFailure: true, retryUnchanged: true, qualityRetry: true },
     );
     warning.mockRestore();
   });

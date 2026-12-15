@@ -20,7 +20,8 @@ jest.mock('../../../utils/translator.js', () => ({
   normalizeLanguage: jest.fn((lang, fallback = 'en') =>
     typeof lang === 'string' && lang.trim() ? lang.trim() : fallback),
   translateMany: jest.fn((texts: string[], lang: string) =>
-    Promise.resolve(texts.map((text: string) => `[${lang}] ${text}`))),
+    Promise.resolve(texts.map((text: string) => /^Bible (?:study tag|word): \[/.test(text)
+      ? text.replace('[', `[${lang}:`) : `[${lang}] ${text}`))),
 }));
 
 const prismaMock = require('../../../config/db.js').prisma;
@@ -101,6 +102,8 @@ describe('field-safe exegesis translation', () => {
       journalEntryId: 42,
       createdOn: '2026-01-01T00:00:00.000Z',
       updatedOn: '2026-01-02T00:00:00.000Z',
+      displayTags: ['fr:my-tag'],
+      displayStrongsWords: [{ surfaceText: 'My journal word', displayLabel: 'fr:My journal word' }],
       lookPromptsJson: JSON.stringify([
         '[fr] What words stand out?',
         '[fr] Who is speaking?',
@@ -118,7 +121,28 @@ describe('field-safe exegesis translation', () => {
     expect(result.status).toBe(200);
     expect(result.data.lookPromptsJson).toBe('{not-json');
     expect(result.data.lookNotes).toBe(session.lookNotes);
-    expect(translatorMock.translateMany).not.toHaveBeenCalled();
+    expect(result.data.displayTags).toEqual(['de:my-tag']);
+    expect(translatorMock.translateMany).toHaveBeenCalledTimes(2);
+    expect(translatorMock.translateMany).toHaveBeenCalledWith(['Bible study tag: [my-tag]'], 'de',
+      { source: 'auto', preferGoogle: true, qualityRetry: true });
+  });
+
+  it('localizes review notes while preserving saved artifacts and scripture citations', async () => {
+    const session = makeSession({
+      listenNotes: 'Read John 3:16',
+      abideSelectedVerse: 'John 3:16',
+    });
+    prismaMock.exegesisSession.findFirst.mockResolvedValue(session);
+    const result = await getSession('session-1', 'user-1', 'fr', true);
+    expect(result.data).toMatchObject({
+      listenNotes: 'Read John 3:16',
+      abideSelectedVerse: 'John 3:16',
+      displayNotes: {
+        listenNotes: '[fr] Read Jean 3:16',
+        abideSelectedVerse: 'Jean 3:16',
+        lookNotes: '{"0":"[fr] My observation"}',
+      },
+    });
   });
 
   it('keeps the metadata-only history response unchanged when lang is supplied', async () => {
@@ -182,6 +206,8 @@ describe('field-safe exegesis translation', () => {
 
     expect(result.data).toEqual({
       ...session,
+      displayTags: ['es:my-tag'],
+      displayStrongsWords: [{ surfaceText: 'My journal word', displayLabel: 'es:My journal word' }],
       chapter: 2,
       verseStart: 1,
       journalEntryId: 42,

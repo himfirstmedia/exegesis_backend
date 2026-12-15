@@ -20,7 +20,7 @@ const translateWithinBudget = async (text, lang) => {
 };
 
 /**
- * Translate the `returnMessage` envelope into the language the client asked
+ * Translate the `returnMessage` or legacy `success/message` envelope into the language the client asked
  * for. Controllers keep writing short English messages; this wrapper makes
  * them readable for non-English users without duplicating every string.
  *
@@ -38,18 +38,20 @@ export const localizeResponseMessage = ({ onlyErrors = false } = {}) => (req, re
 
   const originalJson = res.json.bind(res);
   res.json = (body) => {
+    const field = typeof body?.returnMessage === 'string' ? 'returnMessage'
+      : typeof body?.success === 'boolean' ? 'message' : null;
     if (
-      body &&
-      typeof body === "object" &&
-      typeof body.returnMessage === "string" &&
-      body.returnMessage.trim() &&
+      field && typeof body[field] === 'string' && body[field].trim() &&
       // Modules that already localized their message can opt out.
       body.messageLanguage !== lang &&
       (!onlyErrors || res.statusCode >= 400)
     ) {
       // Errors are swallowed so a provider outage never blocks the response.
-      return translateWithinBudget(body.returnMessage, lang).then((message) =>
-        originalJson({ ...body, returnMessage: message }),
+      // Do not forward raw exceptions from legacy controllers to a provider.
+      const source = res.statusCode >= 500 && (field === 'message' || res.statusCode === 500)
+        ? 'Internal server error' : body[field];
+      return translateWithinBudget(source, lang).then((message) =>
+        originalJson({ ...body, [field]: message || source }),
       );
     }
     return originalJson(body);

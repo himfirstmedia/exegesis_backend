@@ -19,4 +19,13 @@ describe('localizeBookNames', () => {
     expect(localizeBookNames('Psalm 105', 'en')).toBe('Psalm 105');
     expect(localizeBookNames('Markets and Actors', 'hi')).toBe('Markets and Actors');
   });
+
+  it('localizes standalone and mid-sentence names next to non-Latin text', () => {
+    expect(localizeBookNames('모세는 Genesis의 저자입니다.', 'ko'))
+      .toBe('모세는 창세기의 저자입니다.');
+    expect(localizeBookNames('(Genesis 1:1)과 요한복음 1:1', 'ko'))
+      .toBe('(창세기 1:1)과 요한복음 1:1');
+    expect(localizeBookNames('Genesis 1:1 — John 3:16을 읽으십시오.', 'ko'))
+      .toBe('창세기 1:1 — 요한 복음 3:16을 읽으십시오.');
+  });
 });

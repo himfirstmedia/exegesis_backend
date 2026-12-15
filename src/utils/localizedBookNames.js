@@ -22,9 +22,13 @@ const NAMES = [...new Set([
   ...Object.keys(BOOK_ALIASES),
 ])].sort((a, b) => b.length - a.length);
 
+// Book names are English words, so their boundaries must be ASCII letters and
+// digits — not every Unicode letter. Languages such as Korean attach particles
+// directly to the noun ("Genesis의"), and the old Unicode boundary left those
+// references in English inside otherwise translated prose.
 const PATTERNS = new Map(NAMES.map(name => [
   name,
-  new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRegExp(name)}(?=$|[^\\p{L}\\p{N}])`, 'gu'),
+  new RegExp(`(^|[^A-Za-z0-9])${escapeRegExp(name)}(?=$|[^A-Za-z0-9])`, 'gu'),
 ]));
 
 /**

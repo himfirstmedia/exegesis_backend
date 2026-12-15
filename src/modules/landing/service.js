@@ -4,6 +4,8 @@ import { cache } from "../../services/cacheService.js";
 import { normalizeLanguage, translateMany } from "../../utils/translator.js";
 import { utcToday } from "../../utils/dates.js";
 import { sharedStudyReaders } from "../shared-study/client.js";
+import { localizePlanLabels } from "../readingPlan/displayLabels.js";
+import { localizeBookNames } from "../../utils/localizedBookNames.js";
 
 const sharedStudy = () => sharedStudyReaders(prisma);
 
@@ -86,8 +88,8 @@ const shapeTier = (tier) => ({
 
 const translatePlanText = async (plans, lang) => {
   const texts = plans.flatMap((plan) => [plan.title, plan.description]);
-  const translated = await translateMany(texts, lang);
-  return plans.map((plan, index) => ({
+  const [translated, labeled] = await Promise.all([translateMany(texts, lang), localizePlanLabels(plans, lang)]);
+  return labeled.map((plan, index) => ({
     ...plan,
     title: translated[index * 2] || plan.title,
     description: translated[index * 2 + 1] || plan.description,
@@ -120,9 +122,11 @@ const translateVerseText = async (verse, lang) => {
     verse.learnMore,
     verse.application,
   ];
-  const translated = await translateMany(texts, lang);
+  const translated = (await translateMany(texts, lang)).map(text => localizeBookNames(text, lang));
   return {
     ...verse,
+    displayBookName: localizeBookNames(verse.bookName, lang),
+    displayReference: localizeBookNames(verse.reference, lang),
     reflection: translated[0] || verse.reflection,
     explanation: translated[1] || verse.explanation,
     learnMore: translated[2] || verse.learnMore,

@@ -22,6 +22,14 @@ test('unpublished language, incompatible app sources and invalid language never 
     expect(res.status).toHaveBeenCalledWith(status);
   }
 });
+test('installed clients receive only the matching previous source index', async () => {
+  const revision = 'a8a87afc7cc0';
+  readUiPackObject.mockResolvedValue({ language: 'ko', revision, totalTexts: 7071 });
+  const res = response();
+  await getUiPackManifest({ params: { language: 'ko' }, query: { sourceRevision: revision } }, res);
+  expect(readUiPackObject).toHaveBeenCalledWith(`ui-packs/app-${revision}/ko-manifest.json`);
+  expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ status: 'ready', revision }));
+});
 test('rejects unsafe file revisions before touching storage', async () => {
   const res = response(); await downloadUiPack({ params: { language: 'fr' }, query: { revision: '../private' } }, res);
   expect(res.status).toHaveBeenCalledWith(400);

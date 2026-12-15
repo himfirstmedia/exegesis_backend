@@ -2,7 +2,11 @@ import { prisma } from '../../config/db.js';
 import { Prisma } from '@prisma/client';
 import { serializeBigInt } from '../../utils/helpers.js';
 import PDFDocument from 'pdfkit';
-import { translateSessionPrompts } from './translation.js';
+import { localizeSessionForDisplay } from './translation.js';
+import { localizeTagLabels, splitTags } from '../../utils/localizedTags.js';
+import { normalizeLanguage } from '../../utils/translator.js';
+import { configureJournalPdfFonts } from '../journal/service.js';
+import { localizeStudiedWordGroups } from '../strongs/studiedWordTranslation.js';
 
 const LOOK_PROMPTS = [
   'What specific words or phrases stand out to you in this passage?',
@@ -220,7 +224,7 @@ export const startSession = async (userId, body) => {
     const { session, ...result } = studyContext || completeLabSetup
       ? await prisma.$transaction(start, { isolationLevel: 'Serializable' })
       : await start(prisma);
-    return session ? { ...result, data: await translateSessionPrompts(serializeBigInt(session), body?.lang) } : result;
+    return session ? { ...result, data: await localizeSessionForDisplay(serializeBigInt(session), body?.lang) } : result;
   } catch (error) {
     if ((studyContext || completeLabSetup) && error?.code === 'P2034') {
       return { status: 409, message: 'The Lab study changed. Reopen it and try again.' };
@@ -266,7 +270,7 @@ export const getCurrentSession = async (userId, lang = 'en') => {
   return {
     status: 200,
     message: 'Active session found',
-    data: await translateSessionPrompts(serializeBigInt(session), lang),
+    data: await localizeSessionForDisplay(serializeBigInt(session), lang),
   };
 };
 
@@ -310,18 +314,21 @@ export const getSessionHistory = async (userId, body) => {
     }),
     prisma.exegesisSession.count({ where: { userId } }),
   ]);
+  const studiedWords = includePreview
+    ? await localizeStudiedWordGroups(sessions.map(session => session.strongsWords), body?.lang) : [];
 
   return {
     status: 200,
     message: 'Session history',
     data: {
-      data: sessions.map(session => {
+      data: sessions.map((session, index) => {
         if (!includePreview) return serializeBigInt(session);
         const { lookNotes, observations, listenNotes, learnSummary, learnNotes, abideReflection,
           abidePrayer, abideApplication, applyResponse, strongsWords, ...summary } = session;
         return serializeBigInt({ ...summary, preview: {
           lookNotes, observations, listenNotes, learnSummary, learnNotes, abideReflection,
           abidePrayer, abideApplication, applyResponse, strongsWords,
+          ...(studiedWords[index].length && { displayStrongsWords: studiedWords[index] }),
         } });
       }),
       total,
@@ -708,7 +715,7 @@ export const saveSessionLedger = async (sessionId, userId, body = {}) => {
   return savedSession('Exegesis session saved to Legacy Ledger', updated);
 };
 
-export const getSession = async (sessionId, userId, lang = 'en') => {
+export const getSession = async (sessionId, userId, lang = 'en', review = false) => {
   const session = await prisma.exegesisSession.findFirst({
     where: { id: sessionId, userId },
   });
@@ -720,7 +727,7 @@ export const getSession = async (sessionId, userId, lang = 'en') => {
   return {
     status: 200,
     message: 'Session found',
-    data: await translateSessionPrompts(serializeBigInt(session), lang),
+    data: await localizeSessionForDisplay(serializeBigInt(session), lang, review),
   };
 };
 
@@ -752,7 +759,7 @@ export const abandonSession = async (sessionId, userId) => {
 // Reflection, Prayer, Application, and Tags. Returns base64 content + filename
 // + mimeType so the client can download the file.
 
-export const exportSessionPdf = async (sessionId, userId) => {
+export const exportSessionPdf = async (sessionId, userId, requestedLanguage) => {
   const session = await prisma.exegesisSession.findFirst({
     where: { id: sessionId, userId },
   });
@@ -790,20 +797,12 @@ export const exportSessionPdf = async (sessionId, userId) => {
     }
   })();
 
-  const strongsWords = (() => {
-    if (!session.strongsWords) return [];
-    try {
-      const parsed = JSON.parse(session.strongsWords);
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
-      return [];
-    }
-  })();
-
-  const tags = (session.abideTags || '')
-    .split(',')
-    .map(t => t.trim())
-    .filter(Boolean);
+  const tags = splitTags(session.abideTags);
+  const tagLanguage = normalizeLanguage(requestedLanguage);
+  const [[strongsWords], tagLabels] = await Promise.all([
+    localizeStudiedWordGroups([session.strongsWords], tagLanguage),
+    requestedLanguage ? localizeTagLabels(tags, tagLanguage) : new Map(),
+  ]);
 
   const passageRef =
     session.passageRef ||
@@ -815,6 +814,8 @@ export const exportSessionPdf = async (sessionId, userId) => {
   const doc = new PDFDocument({ margin: 50, info: { Title: `Bible Study: ${passageRef}`, Author: 'Exegesis Bible App' } });
   const buffers = [];
   doc.on('data', chunk => buffers.push(chunk));
+  const wordFonts = tags.length || strongsWords.length
+    ? await configureJournalPdfFonts(doc, tagLanguage) : { regular: 'Helvetica', bold: 'Helvetica-Bold' };
 
   const marginX = 50;
   const marginRight = 50;
@@ -887,10 +888,10 @@ export const exportSessionPdf = async (sessionId, userId) => {
   if (strongsWords.length > 0) {
     sectionHeader({ label: "Strong's Words Studied", color: '#6B7280' });
     strongsWords.forEach(w => {
-      const label = w.surfaceText || w.strongsId || '';
+      const label = w.displayLabel || w.surfaceText || w.strongsId || '';
       const id = w.strongsId ? ` (${w.strongsId})` : '';
       const lemma = w.lemma ? ` — ${w.lemma}` : '';
-      doc.fontSize(12).font('Helvetica').fillColor('#4B5563').text(`  • ${label}${id}${lemma}`);
+      doc.fontSize(12).font(wordFonts.regular).fillColor('#4B5563').text(`  • ${label}${id}${lemma}`);
     });
     doc.moveDown(0.1);
   }
@@ -925,10 +926,12 @@ export const exportSessionPdf = async (sessionId, userId) => {
     const tagGap = 5;
     const tagColor = '#6B7280';
     const tagBg = '#F3F4F6';
+    const tagFont = wordFonts.bold;
     let x = marginX;
     tags.forEach((tag) => {
-      const label = `#${tag}`;
-      const textWidth = doc.widthOfString(label, { fontSize: tagFontSize, font: 'Helvetica' });
+      const label = `#${tagLabels.get(tag) || tag}`;
+      doc.fontSize(tagFontSize).font(tagFont);
+      const textWidth = doc.widthOfString(label);
       const chipWidth = textWidth + tagPaddingX * 2;
       const chipHeight = tagFontSize + tagPaddingY * 2 + 2;
       if (x + chipWidth > doc.page.width - marginRight && x > marginX) {
@@ -937,7 +940,7 @@ export const exportSessionPdf = async (sessionId, userId) => {
         if (doc.y > bottomY() - 20) doc.addPage();
       }
       doc.roundedRect(x, doc.y, chipWidth, chipHeight, 4).fillColor(tagBg).fill();
-      doc.fontSize(tagFontSize).font('Helvetica-Bold').fillColor(tagColor)
+      doc.fontSize(tagFontSize).font(tagFont).fillColor(tagColor)
         .text(label, x + tagPaddingX, doc.y + tagPaddingY, { lineBreak: false });
       x += chipWidth + tagGap;
     });

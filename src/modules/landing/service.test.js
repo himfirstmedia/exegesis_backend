@@ -124,6 +124,14 @@ beforeEach(() => {
 
 describe("landing service", () => {
   describe("getDailyVerse", () => {
+    it("localizes display references while preserving the canonical verse and edition", async () => {
+      prisma.dailyVerse.findFirst.mockResolvedValueOnce(verseRow);
+      const { data } = await getDailyVerse({ lang: "ko" });
+      expect(data.dailyVerse).toMatchObject({
+        bookName: "John", reference: "John 3:16", bibleVersion: "KJV",
+        displayBookName: "요한 복음", displayReference: "요한 복음 3:16",
+      });
+    });
     it("returns the published verse for today", async () => {
       prisma.dailyVerse.findFirst.mockResolvedValueOnce(verseRow);
 

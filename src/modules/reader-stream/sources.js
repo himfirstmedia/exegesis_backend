@@ -6,16 +6,26 @@ import { getBookHeadings as getTranslationBookHeadings } from '../bible-translat
 import { prisma } from '../../config/db.js';
 import { serializeBigInt } from '../../utils/helpers.js';
 import { BIBLE_BOOK_NAMES } from '../bible/bookNames.js';
-import { splitSurfaceText, withSurfaceGloss, withStrongsGloss } from '../strongs/surfaceText.js';
+import { splitSurfaceText, withWordStudyGloss, withStrongsGloss } from '../strongs/surfaceText.js';
 
 export { splitSurfaceText };
 
-const withWordStudyGloss = data => Array.isArray(data?.wordStudies)
-  ? { ...data, wordStudies: data.wordStudies.map(item => {
-    const word = withSurfaceGloss(item);
-    return word?.strongs ? { ...word, strongs: withStrongsGloss(word.strongs) } : word;
-  }) }
-  : data;
+const withWordStudies = data => {
+  let studies = data.wordStudies;
+  const storedAsJson = typeof studies === 'string';
+  if (storedAsJson) {
+    try { studies = JSON.parse(studies); }
+    catch { return data; }
+  }
+  if (!Array.isArray(studies)) return data;
+  const words = studies.map(item => {
+    const word = withWordStudyGloss(item);
+    return word?.strongs && typeof word.strongs === 'object'
+      ? { ...word, strongs: withStrongsGloss(word.strongs) }
+      : word;
+  });
+  return { ...data, wordStudies: storedAsJson ? JSON.stringify(words) : words };
+};
 
 function bookDesignation(bookName) {
   const index = Object.keys(BIBLE_BOOK_NAMES.en).indexOf(bookName === 'Psalm' ? 'Psalms' : bookName) + 1;
@@ -53,11 +63,11 @@ export async function loadReaderSource({ kind, params = {}, scope }) {
       fields = ['summary', 'author', 'audience', 'dateWritten', 'locationWritten', 'keyTheme', 'purpose', 'mainThemes', 'christConnection']; break;
     case 'daily-verse':
       result = await bible.getTodaysVerse(input);
-      if (result.data) result = { ...result, data: withWordStudyGloss(result.data) };
+      if (result.data) result = { ...result, data: withWordStudies(result.data) };
       fields = dailyVerse; atomicFields = ['title', 'text', 'reflection']; break;
     case 'daily-devotion':
       result = await bible.getTodaysDevotion(input);
-      if (result.data) result = { ...result, data: withWordStudyGloss(result.data) };
+      if (result.data) result = { ...result, data: withWordStudies(result.data) };
       fields = dailyDevotion; atomicFields = ['title']; break;
     case 'daily-exegesis':
       if (params.id) {
@@ -67,7 +77,7 @@ export async function loadReaderSource({ kind, params = {}, scope }) {
       fields = ['title', 'introduction', 'contextSummary', 'teachingBody', 'application', 'prayer']; break;
     case 'verse-explanation':
       result = await bible.getVerseExplanation(input);
-      if (result.data) result = { ...result, data: withWordStudyGloss(result.data) };
+      if (result.data) result = { ...result, data: withWordStudies(result.data) };
       fields = ['exegesis', 'studyMetadata', 'wordStudies', 'practicalApps', 'crossReferences', 'themes'];
       // Older records may only carry the flattened explanation/application
       // columns. Include them only when the rich exegesis row is absent so a
@@ -92,7 +102,7 @@ export async function loadReaderSource({ kind, params = {}, scope }) {
         if (tools.status !== 200) throw Object.assign(new Error('Study tools unavailable'), { status: tools.status || 500 });
         result = { ...result, data: { ...result.data, studyTools: tools.data.studyTools } };
       }
-      if (scope === 'wordStudies' && result.data) result = { ...result, data: withWordStudyGloss(result.data) };
+      if (scope === 'wordStudies' && result.data) result = { ...result, data: withWordStudies(result.data) };
       fields = [resourceScopes[scope || 'commentaries'], 'studyTools']; atomicFields = ['title', 'crossReferences']; break;
     default: throw Object.assign(new Error('Unknown reader content'), { status: 400 });
   }

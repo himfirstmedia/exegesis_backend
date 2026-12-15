@@ -5,6 +5,7 @@
 // read the same `journal_entries` table; there is no separate ledger table.
 import { prisma } from "../../config/db.js";
 import * as journalService from "../journal/service.js";
+import { localizeTagLabels, splitTags } from "../../utils/localizedTags.js";
 import {
   LEDGER_MAX_PAGE_SIZE,
   LEDGER_PAGE_SIZE,
@@ -70,7 +71,7 @@ export const exportOne = async (id, userId, format, lang = "en") => {
 // Tag suggestions for the ledger filter UI. Tags are stored as a comma
 // separated string, so aggregate them in one bounded read instead of adding a
 // join table for this iteration.
-export const listTags = async (userId) => {
+export const listTags = async (userId, lang) => {
   const rows = await prisma.journalEntry.findMany({
     where: { userId, tags: { not: null } },
     select: { tags: true },
@@ -80,10 +81,7 @@ export const listTags = async (userId) => {
 
   const counts = new Map();
   rows.forEach(({ tags }) => {
-    String(tags || "")
-      .split(",")
-      .map((tag) => tag.trim())
-      .filter(Boolean)
+    splitTags(tags)
       .forEach((tag) => {
         const key = tag.toLowerCase();
         const existing = counts.get(key);
@@ -94,12 +92,12 @@ export const listTags = async (userId) => {
       });
   });
 
+  const suggestions = Array.from(counts.values()).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  const labels = lang ? await localizeTagLabels(suggestions.map(({ tag }) => tag), lang) : null;
   return {
     returnCode: 200,
     returnMessage: "Ledger tags fetched successfully",
-    returnData: Array.from(counts.values()).sort(
-      (a, b) => b.count - a.count || a.tag.localeCompare(b.tag),
-    ),
+    returnData: labels ? suggestions.map(item => ({ ...item, label: labels.get(item.tag) })) : suggestions,
   };
 };
 

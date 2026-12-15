@@ -14,6 +14,8 @@
     "extract:ui-packs": "node scripts/extract-ui-pack-sources.mjs",
     "check:ui-packs": "node scripts/extract-ui-pack-sources.mjs --check",
     "build:ui-packs": "node scripts/build-ui-packs.mjs",
+    "bundle:ui-packs": "node scripts/bundle-ui-fallbacks.mjs",
+    "verify:ui-packs": "node scripts/check-published-ui-packs.mjs",
     "import:verse-explanations": "node scripts/import-verse-explanations.mjs",
     "report:verse-explanations": "node scripts/report-verse-explanation-coverage.mjs",
     "build:email-packs": "node scripts/build-email-packs.mjs",

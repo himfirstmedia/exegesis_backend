@@ -4,7 +4,7 @@ import { formatApiResponse } from "../../utils/helpers.js";
 export const getLanding = async (req, res) => {
   try {
     const result = await landingService.getLandingData({
-      lang: req.body?.lang,
+      lang: req.body?.lang ?? req.query?.lang,
       limit: req.body?.limit,
     });
     return res.status(result.status).json(formatApiResponse(result));
@@ -22,7 +22,7 @@ export const getLanding = async (req, res) => {
 export const getDailyVerse = async (req, res) => {
   try {
     const result = await landingService.getDailyVerse({
-      lang: req.body?.lang,
+      lang: req.body?.lang ?? req.query?.lang,
     });
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
@@ -39,7 +39,7 @@ export const getDailyVerse = async (req, res) => {
 export const getFeaturedReadingPlans = async (req, res) => {
   try {
     const result = await landingService.getFeaturedReadingPlans({
-      lang: req.body?.lang,
+      lang: req.body?.lang ?? req.query?.lang,
       limit: req.body?.limit,
     });
     return res.status(result.status).json(formatApiResponse(result));
@@ -56,7 +56,7 @@ export const getFeaturedReadingPlans = async (req, res) => {
 
 export const getPlanTiers = async (req, res) => {
   try {
-    const result = await landingService.getPlanTiers({ lang: req.body?.lang });
+    const result = await landingService.getPlanTiers({ lang: req.body?.lang ?? req.query?.lang });
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error("[Landing] getPlanTiers error:", error);

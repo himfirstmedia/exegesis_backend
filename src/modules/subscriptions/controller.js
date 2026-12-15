@@ -654,7 +654,7 @@ const translateTierFields = async (tiers, lang) => {
 };
 
 export const listTiers = async (req, res) => {
-  const lang = normalizeLanguage(req.body?.lang ?? "en");
+  const lang = normalizeLanguage(req.body?.lang ?? req.query?.lang ?? "en");
 
   try {
     // The historical Legacy/Covenant Stripe prices may remain active for
@@ -948,6 +948,8 @@ export const getSubscriptionStatus = async (req, res) => {
       tierMeta = await prisma.subscriptionTier.findUnique({
         where: { id: user.subscriptionTier },
       });
+      const lang = req.body?.lang || req.query?.lang;
+      if (tierMeta && lang) [tierMeta] = await translateTierFields([tierMeta], normalizeLanguage(lang));
     } catch {
       /* non-fatal */
     }

@@ -28,6 +28,7 @@ import { parseStrongsIds, strongsText } from "../shared-study/normalization.js";
 import { invalidateVerseExplanationCache } from "../ai/service.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 import { browseVerseExplanationPage } from "./verseExplanationBrowse.js";
+import { withWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
 
 const sharedStudy = () => sharedStudyReaders(prisma);
 
@@ -1005,6 +1006,13 @@ export const getVerseExplanation = async (data) => {
   );
 
   if (target.toLowerCase() !== "en") {
+    const wordStudies = serialized.wordStudies.map(withWordStudyGloss);
+    const glosses = wordStudies.filter(study => study.surfaceTextGloss);
+    const translatedGlosses = glosses.length
+      ? await translateMany(glosses.map(study => study.surfaceTextGloss), target, WORD_STUDY_GLOSS_OPTIONS)
+        .catch(() => glosses.map(() => ""))
+      : [];
+    glosses.forEach((study, index) => { study.surfaceTextGloss = translatedGlosses[index]; });
     // Recursive translation for structured content
     const translateDeep = async (obj) => {
       if (typeof obj === "string") return translateLongText(obj, target);
@@ -1025,8 +1033,7 @@ export const getVerseExplanation = async (data) => {
     const translatedContent = await translateDeep({
       exegesis: serialized.exegesis,
       studyMetadata: serialized.studyMetadata,
-      wordStudies: serialized.wordStudies.map((ws) => ({
-        surfaceText: ws.surfaceText,
+      wordStudies: wordStudies.map((ws) => ({
         customDefinition: ws.customDefinition,
       })),
       practicalApps: serialized.practicalApps.map((pa) => ({
@@ -1050,7 +1057,7 @@ export const getVerseExplanation = async (data) => {
       ...serialized.studyMetadata,
       ...translatedContent.studyMetadata,
     };
-    serialized.wordStudies = serialized.wordStudies.map((ws, i) => ({
+    serialized.wordStudies = wordStudies.map((ws, i) => ({
       ...ws,
       ...translatedContent.wordStudies[i],
     }));
@@ -2037,7 +2044,7 @@ export const getTodaysVerse = async (data = {}) => {
     .toLowerCase();
   if (normLang === "en") return todaysVerseResult;
 
-  const translationKey = `todays-verse:v8:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-verse:v11:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: todaysVerseResult,
@@ -2132,7 +2139,7 @@ export const getTodaysDevotion = async (data = {}) => {
     .toLowerCase();
   if (normLang === "en") return result;
 
-  const translationKey = `todays-devotion:v8:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-devotion:v11:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: result,

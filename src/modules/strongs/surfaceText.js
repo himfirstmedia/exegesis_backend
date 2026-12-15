@@ -16,6 +16,10 @@
 const ORIGINAL_SCRIPT = /[\u0370-\u03FF\u1F00-\u1FFF\u0590-\u05FF]+/gu;
 const LATIN_TEXT = /^[\p{Script=Latin}\p{Script=Common}\p{M}\p{N}\p{P}\p{S}\s]+$/u;
 
+export const WORD_STUDY_GLOSS_OPTIONS = {
+  preferGoogle: true, qualityRetry: true, requireChanged: true, throwOnFailure: true,
+};
+
 /** Drop an original-language word that was saved inside the English gloss. */
 const stripOriginalScript = value => value
   .replace(ORIGINAL_SCRIPT, ' ')
@@ -37,17 +41,29 @@ const leadingLatinGloss = text => {
   return original ? { gloss, original } : null;
 };
 
-export function splitSurfaceText(value) {
+export function splitSurfaceText(value, { compactDash = false } = {}) {
   const text = String(value || '').trim();
   if (!text) return { gloss: '', original: '' };
-  const split = text.match(/^(.+?)\s+[—–-]\s+(.+)$/u);
+  // An ASCII hyphen with no spaces is ambiguous, so only accept the compact
+  // editor format in word-study headings, not in general dictionary text.
+  const split = text.match(/^(.+?)(?:[ \t]*[—–][ \t]*|[ \t]+-[ \t]*|[ \t]*-[ \t]+)(.+)$/u) ||
+    (compactDash && text.match(/^([\p{Lu}][\p{Script=Latin}\p{M}]+)-([\p{Ll}][\p{Script=Latin}\p{M}'’]*)$/u));
   if (split) {
     const leading = split[1].trim();
     const trailing = split[2].trim();
     const gloss = stripOriginalScript(leading);
-    // Keep the raw leading text if stripping removed everything, so a card is
-    // never left without a label.
-    return gloss ? { gloss, original: trailing } : { gloss: leading, original: trailing };
+    const script = leading.match(ORIGINAL_SCRIPT) || [];
+    return { gloss, original: [...script, trailing].join(' ') };
+  }
+  // Editors also separate a Latin gloss from its transliteration with two or
+  // more spaces, for example "Saw  ra’ah" or "Good   tob". Translate only the
+  // leading gloss; the trailing transliteration is canonical.
+  const spaced = text.match(/^(\S.*?)\s{2,}([A-Za-z][A-Za-z'’\- ]*)$/u);
+  if (spaced) {
+    const gloss = stripOriginalScript(spaced[1]);
+    if (gloss && /[A-Za-z]/.test(gloss)) {
+      return { gloss, original: spaced[2].trim() };
+    }
   }
   return LATIN_TEXT.test(text)
     ? { gloss: text, original: '' }
@@ -57,6 +73,15 @@ export function splitSurfaceText(value) {
 export const withSurfaceGloss = item => {
   if (!item || typeof item !== 'object' || typeof item.surfaceText !== 'string') return item;
   const { gloss, original } = splitSurfaceText(item.surfaceText);
+  return { ...item, surfaceTextGloss: gloss, surfaceTextOriginal: original };
+};
+
+/** Daily entries use `word`; verse explanations use `surfaceText`. */
+export const withWordStudyGloss = item => {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return item;
+  const heading = typeof item.surfaceText === 'string' ? item.surfaceText : item.word;
+  if (typeof heading !== 'string') return item;
+  const { gloss, original } = splitSurfaceText(heading, { compactDash: true });
   return { ...item, surfaceTextGloss: gloss, surfaceTextOriginal: original };
 };
 

@@ -4,6 +4,10 @@ import {
   translateText as translateWithLibre,
 } from "../modules/text-to-text-translation/service.js";
 import {
+  canUseGoogleFree,
+  translateGoogleFree,
+} from "../services/googleFreeTranslation.js";
+import {
   normalizeLanguage,
   translateLongText,
   translateMany,
@@ -18,6 +22,11 @@ jest.mock("../services/cacheService.js", () => ({
   },
 }));
 
+jest.mock("../services/googleFreeTranslation.js", () => ({
+  canUseGoogleFree: jest.fn(() => true),
+  translateGoogleFree: jest.fn(),
+}));
+
 jest.mock("../modules/text-to-text-translation/service.js", () => ({
   translateBatch: jest.fn(),
   translateText: jest.fn(),
@@ -27,6 +36,9 @@ describe("LibreTranslate compatibility adapter", () => {
   beforeEach(() => {
     cache.get.mockReset().mockResolvedValue(null);
     cache.set.mockReset().mockResolvedValue(undefined);
+    canUseGoogleFree.mockReset().mockReturnValue(true);
+    translateGoogleFree.mockReset().mockImplementation(async (texts, { target }) =>
+      texts.map((text) => `google-${target}:${text}`));
     translateWithLibre.mockReset().mockImplementation(async ({ q, target }) => ({
       translatedText: `${target}:${q}`,
     }));
@@ -94,6 +106,11 @@ describe("LibreTranslate compatibility adapter", () => {
     );
     expect(translateBatchWithLibre).toHaveBeenCalledTimes(1);
     expect(translateBatchWithLibre.mock.calls[0][0].q).toHaveLength(90);
+  });
+
+  test("repairs corrupted Odia vowel signs without stripping product names or placeholders", async () => {
+    const text = "ଦ Daily ନିକ ପ reading ଼ିବା — Exegesis {count}";
+    expect(await translateMany([text], "or")).toEqual(["or:ଦୈନିକ ପଢ଼ିବା — Exegesis {count}"]);
   });
 
   test("retries long English echoes when retryUnchanged is enabled", async () => {
@@ -172,6 +189,50 @@ describe("LibreTranslate compatibility adapter", () => {
     } else {
       process.env.TRANSLATION_MAX_TEXT_LENGTH = previousLimit;
     }
+  });
+
+  test("prefers the contextual provider for isolated glosses", async () => {
+    await expect(
+      translateMany(["Good", "Light"], "ko", { preferGoogle: true }),
+    ).resolves.toEqual(["google-ko:Good", "google-ko:Light"]);
+    expect(translateGoogleFree).toHaveBeenCalledWith(
+      ["Good", "Light"],
+      { source: "en", target: "ko", requireChanged: false },
+    );
+    expect(translateBatchWithLibre).not.toHaveBeenCalled();
+  });
+
+  test("retries prose that keeps English words inside a translated sentence", async () => {
+    translateBatchWithLibre.mockResolvedValueOnce({
+      translations: [
+        { translatedText: "성경을 통해, ignorance 또는 영적 실명을 나타냅니다." },
+        { translatedText: "온전히 번역된 문장입니다." },
+      ],
+    });
+    translateGoogleFree.mockResolvedValueOnce([
+      "성경을 통해 무지 또는 영적 실명을 나타냅니다.",
+    ]);
+
+    await expect(
+      translateMany(["Scripture, ignorance.", "A translated sentence."], "ko", {
+        qualityRetry: true,
+      }),
+    ).resolves.toEqual([
+      "성경을 통해 무지 또는 영적 실명을 나타냅니다.",
+      "온전히 번역된 문장입니다.",
+    ]);
+    expect(translateGoogleFree).toHaveBeenCalledWith(
+      ["Scripture, ignorance."],
+      { source: "en", target: "ko", requireChanged: true },
+    );
+  });
+
+  test("falls back to the regular provider when contextual translation fails", async () => {
+    translateGoogleFree.mockRejectedValueOnce(new Error("rate limited"));
+    await expect(
+      translateMany(["Benevolent"], "ko", { preferGoogle: true }),
+    ).resolves.toEqual(["ko:Benevolent"]);
+    expect(translateBatchWithLibre).toHaveBeenCalledTimes(1);
   });
 
   test("translates only a service result message", async () => {

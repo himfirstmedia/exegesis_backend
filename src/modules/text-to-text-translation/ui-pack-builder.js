@@ -14,6 +14,7 @@ const isSingleWord = text => /^[A-Za-z][A-Za-z'’-]*$/.test(text);
 
 export async function buildUiPack(language, onProgress = () => {}, options = {}) {
   if (!uiLanguages.includes(language)) throw new Error('Unsupported UI language');
+  if (options.stagedPack && !completeUiPack(options.stagedPack, language)) throw new Error('Invalid staged UI pack');
   const rawTranslate = options.translate || (async texts => {
     const response = await translateBatch({ q: texts, source: 'en', target: language, format: 'text' });
     return response.translations.map(item => item?.translatedText);
@@ -33,15 +34,19 @@ export async function buildUiPack(language, onProgress = () => {}, options = {})
   try {
     const keys = uiPackKeys(language);
     const existing = await readUiPackObject(keys.final);
+    if (options.stagedPack && existing && (!completeUiPack(existing, language) ||
+        existing.translations.some((value, i) => value !== options.stagedPack.translations[i]))) {
+      throw new Error('Refusing to replace a different immutable UI pack');
+    }
     const reused = !options.force && completeUiPack(existing, language);
     // --force ignores the published pack so a language can be regenerated with
     // a different provider, but an in-progress checkpoint is always resumable:
     // it only ever contains validated strings.
-    const checkpoint = reused ? existing : await readUiPackObject(keys.partial);
+    const checkpoint = options.stagedPack ?? (reused ? existing : await readUiPackObject(keys.partial));
     const translations = checkpoint?.revision === uiSource.revision && checkpoint.language === language && Array.isArray(checkpoint.translations)
       ? [...checkpoint.translations] : Array(uiSource.texts.length).fill(null);
     translations.length = uiSource.texts.length;
-    if (!reused) {
+    if (!reused && !options.stagedPack) {
       // Carry validated strings from the previously published revision. The
       // source list is sorted, so unchanged copy keeps its translation and only
       // added or edited strings reach the provider. --force skips carry so a
@@ -75,7 +80,7 @@ export async function buildUiPack(language, onProgress = () => {}, options = {})
       }
       if (!indexes.length) continue;
       const texts = indexes.map(i => uiSource.texts[i]);
-      const protectedTexts = texts.map(protectUiText);
+      const protectedTexts = texts.map(text => protectUiText(text));
       let values;
       try {
         values = language === 'en' ? texts : await translate(protectedTexts.map(item => item.text), language);
@@ -108,12 +113,14 @@ export async function buildUiPack(language, onProgress = () => {}, options = {})
     }
     if (failures.length) throw new Error(`${failures.length} UI strings remain untranslated; valid translations saved for resume. First failure: source #${failures[0].index} ${JSON.stringify(failures[0].source)} — ${failures[0].reason}`);
     if (!owned || !completeUiPack(pack, language)) throw new Error('Incomplete UI pack');
-    await writeUiPackObject(keys.final, pack, { compress: true, cacheControl: 'public, max-age=31536000, immutable' });
+    if (!options.stagedPack || !existing) {
+      await writeUiPackObject(keys.final, pack, { compress: true, cacheControl: 'public, max-age=31536000, immutable' });
+    }
     assertActive();
     if (!owned) throw new Error('UI pack generation lock lost before manifest publication');
     // Record source→translation for the next revision. English needs no carry:
     // its pack is always its own source.
-    if (language !== 'en') {
+    if (language !== 'en' && !options.stagedPack) {
       await writeUiPackObject(uiCarryKey(language), { schemaVersion: 1, revision: uiSource.revision, language,
         texts: uiSource.texts, translations });
       assertActive();

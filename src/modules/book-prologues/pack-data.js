@@ -27,7 +27,7 @@ export const overviewFieldSignature = fields => hashOverview([...fields].sort())
 // Per-book storage keys stay keyed to the source revision alone so an older
 // pack's prose can be reused; the published pack revision adds this salt so the
 // app re-downloads when the translated field set changes.
-export const OVERVIEW_REVISION_VERSION = 'overview-v2';
+export const OVERVIEW_REVISION_VERSION = 'overview-v3';
 
 export function validTranslatedOverview(data, source) {
   const sameShape = (value, original) => {

@@ -3,6 +3,8 @@ import { translateText } from '../text-to-text-translation/service.js';
 import { cache } from '../../services/cacheService.js';
 import { localizeBookNames } from '../../utils/localizedBookNames.js';
 import { isGrammarCognate } from './grammar.js';
+import { translateText as translateGlossText } from '../../utils/translator.js';
+import { WORD_STUDY_GLOSS_OPTIONS } from '../strongs/surfaceText.js';
 
 export const MAX_READER_CHARACTERS = 100_000;
 export const MAX_READER_CHUNKS = 600;
@@ -40,7 +42,7 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
   }
   // Bumped whenever post-translation normalization changes so cached documents
   // cannot keep serving older prose (for example untranslated book names).
-  const key = `v2:${kind}:${scope || ''}:${language}:${plan.sourceVersion}`;
+  const key = `v4:${kind}:${scope || ''}:${language}:${plan.sourceVersion}`;
   const cached = await cache.get('reader-stream', key).catch(() => null);
   checkAbort(signal);
   const pendingFields = completed => [...new Set(plan.jobs.slice(completed).map(job => job.field))];
@@ -79,11 +81,15 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
   const inflight = new Map();
   const start = index => {
     if (index >= plan.jobs.length || inflight.has(index) || signal?.aborted) return;
-    const text = plan.jobs[index].text;
+    const job = plan.jobs[index];
     // Consume rejections immediately: a later look-ahead request may fail first.
-    inflight.set(index, Promise.resolve().then(() => {
+    inflight.set(index, Promise.resolve().then(async () => {
       checkAbort(signal);
-      return translate({ q: text, source: 'en', target: language, format: 'text' });
+      if (job.key === 'surfaceTextGloss' && translate === translateText) {
+        const translatedText = await translateGlossText(job.text, language, WORD_STUDY_GLOSS_OPTIONS);
+        return { translatedText, target: language };
+      }
+      return translate({ q: job.text, source: 'en', target: language, format: 'text' });
     }).then(result => ({ result }), error => ({ error })));
   };
   start(resumeAt); start(resumeAt + 1);
@@ -96,9 +102,10 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
     // Providers routinely leave proper book names in English. Normalize them
     // after translation, before validation/cache/emit, so every reader kind
     // (explanations, background, Strong's, Lab, headings) stays consistent.
-    let text = localizeBookNames(translated, language)?.trim();
-    let reportedTarget = result?.targetLanguage || result?.target;
     const job = plan.jobs[index];
+    const normalize = value => (job.key === 'surfaceTextGloss' ? value : localizeBookNames(value, language))?.trim();
+    let text = normalize(translated);
+    let reportedTarget = result?.targetLanguage || result?.target;
     const shortCanonical = job.text.length <= 60 && !/[.!?]/.test(job.text);
     // Cognates and proper nouns legitimately survive translation unchanged
     // (e.g. French "propitiation"); prose never does.
@@ -117,7 +124,7 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
           format: 'text', requireChanged: true }), signal);
         checkAbort(signal);
         translated = result?.translatedText;
-        text = localizeBookNames(translated, language)?.trim();
+        text = normalize(translated);
         reportedTarget = result?.targetLanguage || result?.target;
       } catch (failure) {
         if (failure.name === 'AbortError') throw failure;

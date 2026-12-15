@@ -22,6 +22,45 @@ export function overviewFailureReason(error) {
   return 'PROVIDER_OR_STORAGE_ERROR';
 }
 
+// Saved per-book translations are reused across pack revisions. Run the same
+// post-translation book-name normalization over them so an older checkpoint
+// cannot keep publishing English references inside otherwise Korean prose.
+const OVERVIEW_PROSE_FIELDS = ['title', 'author', 'authorDetail', 'audience',
+  'dateWritten', 'locationWritten', 'purpose', 'keyTheme', 'summary', 'background',
+  'lessons', 'christConnection'];
+const OVERVIEW_LIST_FIELDS = ['applications', 'mainThemes', 'keyPeople', 'keyVerses'];
+
+const localizeOverviewBook = (book, language) => {
+  if (!book || language === 'en') return book;
+  const next = { ...book };
+  for (const field of OVERVIEW_PROSE_FIELDS) {
+    if (typeof next[field] === 'string') next[field] = localizeBookNames(next[field], language);
+  }
+  for (const field of OVERVIEW_LIST_FIELDS) {
+    if (Array.isArray(next[field])) {
+      next[field] = next[field].map(value =>
+        typeof value === 'string' ? localizeBookNames(value, language) : value,
+      );
+    }
+  }
+  if (Array.isArray(next.structure)) {
+    next.structure = next.structure.map(item => item && typeof item === 'object' ? {
+      ...item,
+      ...(typeof item.range === 'string' && { range: localizeBookNames(item.range, language) }),
+      ...(typeof item.title === 'string' && { title: localizeBookNames(item.title, language) }),
+      ...(Array.isArray(item.details) && {
+        details: item.details.map(detail => typeof detail === 'string' ? localizeBookNames(detail, language) : detail),
+      }),
+    } : item);
+  }
+  if (Array.isArray(next.keyScripture)) {
+    next.keyScripture = next.keyScripture.map(item => item && typeof item === 'object' && typeof item.text === 'string'
+      ? { ...item, text: localizeBookNames(item.text, language) }
+      : item);
+  }
+  return next;
+};
+
 export async function buildOverviewPack(language, options = {}) {
   if (!overviewLanguages.includes(language)) throw new Error('Unsupported overview language');
   const snapshot = options.snapshot || await readOverviewSnapshot();
@@ -90,7 +129,7 @@ export async function buildOverviewPack(language, options = {}) {
         if (language === 'en') {
           books[bookName] = source;
         } else if (trusted && !missingFields.length) {
-          books[bookName] = trusted.data;
+          books[bookName] = localizeOverviewBook(trusted.data, language);
           if (trusted.carried) await writeHeadingPackObject(bookKey, { complete: true, revision: bookRevision, language,
             fields: translatedOverviewFields, data: books[bookName] }, { compress: true });
         } else {
@@ -152,7 +191,10 @@ export async function buildOverviewPack(language, options = {}) {
             continue; // Finish/cache other books instead of failing at a new book on every rerun.
           }
           const translated = plan.render(values);
-          books[bookName] = trusted ? { ...trusted.data, ...translated } : { ...source, ...translated };
+          books[bookName] = localizeOverviewBook(
+            trusted ? { ...trusted.data, ...translated } : { ...source, ...translated },
+            language,
+          );
           await writeHeadingPackObject(bookKey, { complete: true, revision: bookRevision, language,
             fields: translatedOverviewFields, data: books[bookName] }, { compress: true });
         }

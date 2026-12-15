@@ -65,7 +65,7 @@ export const listTags = async (req, res) => {
   try {
     const userId = requireUser(req, res);
     if (!userId) return;
-    const result = await ledgerService.listTags(userId);
+    const result = await ledgerService.listTags(userId, req.body?.lang);
     return res.status(result.returnCode || 200).json(result);
   } catch (error) {
     return fail(res, error, "List ledger tags");

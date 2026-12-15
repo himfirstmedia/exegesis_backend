@@ -7,6 +7,17 @@ import { parseLocalDate } from "../../utils/dates.js";
 import { normalizeLanguage, translateMany } from "../../utils/translator.js";
 import PDFDocument from "pdfkit";
 import { EMAIL_LOGO_URL } from "../../utils/emailTemplates.js";
+import {
+  bookCitationPattern,
+  buildLocalizedReference,
+  localizeBookName,
+  localizeReferenceText,
+  localizeStudyBookMentions,
+  studyBookNamePattern,
+} from "../bible/bookNames.js";
+import { protectUiText } from "../text-to-text-translation/ui-pack-translation.js";
+import { localizeTagLabels, splitTags } from "../../utils/localizedTags.js";
+import { localizeStudiedWordGroups } from "../strongs/studiedWordTranslation.js";
 
 const JOURNAL_ENTRY_TEXT_FIELDS = [
   "title",
@@ -16,9 +27,10 @@ const JOURNAL_ENTRY_TEXT_FIELDS = [
   "gratitude",
   "learnings",
   "application",
-  "tags",
 ];
 const JOURNAL_LIST_TEXT_FIELDS = ["title", "content"];
+const citationPattern = bookCitationPattern();
+const studyCitationPattern = new RegExp(`${citationPattern.source}|${studyBookNamePattern().source}`, "giu");
 
 const getTranslationTimeoutMs = () => {
   const value = Number.parseInt(process.env.JOURNAL_TRANSLATION_TIMEOUT_MS, 10);
@@ -35,15 +47,35 @@ const localizeJournalEntries = async (
   const entries = (isList ? records : [records])
     .filter(Boolean)
     .map((entry) => ({ ...entry, contentLanguage: "en" }));
+  const tagsByEntry = entries.map(entry => splitTags(entry.tags));
+  const pendingTagLabels = localizeTagLabels(tagsByEntry.flat(), language);
+  const pendingWords = localizeStudiedWordGroups(entries.map(entry => entry.strongsWords), language);
+  const bookTitles = new Set();
+  for (const entry of entries) {
+    // Lab titles are generated from the session reference. Keep the label
+    // available for the app's journal copy rather than machine-translating it.
+    if (entry.source === "exegesis-lab" && /^Exegesis:\s/i.test(entry.title || "")) {
+      bookTitles.add(entry);
+      continue;
+    }
+    if (entry.bookName && entry.title &&
+        localizeBookName(entry.title, "en") === localizeBookName(entry.bookName, "en")) {
+      entry.title = localizeBookName(entry.bookName, language);
+      bookTitles.add(entry);
+    }
+  }
 
   if (language.toLowerCase() !== "en") {
     const values = [];
     const fields = [];
     entries.forEach((entry) => {
       textFields.forEach((field) => {
+        if (field === "title" && bookTitles.has(entry)) return;
         if (typeof entry[field] === "string" && entry[field].trim()) {
-          values.push(entry[field]);
-          fields.push([entry, field]);
+          const pattern = entry.source === "exegesis-lab" ? studyCitationPattern : citationPattern;
+          const protectedText = protectUiText(entry[field], pattern);
+          values.push(protectedText.text);
+          fields.push([entry, field, protectedText]);
         }
       });
     });
@@ -56,6 +88,7 @@ const localizeJournalEntries = async (
         translateMany(values, language, {
           throwOnFailure: true,
           retryUnchanged: true,
+          qualityRetry: true,
         }).catch(() => null),
         new Promise((resolve) => {
           timeout = setTimeout(() => resolve(null), getTranslationTimeoutMs());
@@ -63,11 +96,19 @@ const localizeJournalEntries = async (
       ]).finally(() => clearTimeout(timeout));
 
       if (Array.isArray(translated)) {
+        const failedEntries = new Set();
+        const restored = fields.map(([entry, field, protectedText], index) => {
+          const value = protectedText && protectedText.text !== entry[field]
+            ? protectedText.restore(translated[index])
+            : translated[index];
+          if (typeof value !== "string" || !value.trim()) failedEntries.add(entry);
+          return value;
+        });
         fields.forEach(([entry, field], index) => {
-          entry[field] = translated[index];
+          if (!failedEntries.has(entry)) entry[field] = restored[index];
         });
         entries.forEach((entry) => {
-          entry.contentLanguage = language;
+          if (!failedEntries.has(entry)) entry.contentLanguage = language;
         });
       }
     } else {
@@ -77,6 +118,26 @@ const localizeJournalEntries = async (
     }
   }
 
+  const [tagLabels, studiedWords] = await Promise.all([pendingTagLabels, pendingWords]);
+  entries.forEach((entry, index) => {
+    if (tagsByEntry[index].length) {
+      entry.displayTags = tagsByEntry[index].map(tag => tagLabels.get(tag));
+      entry.displayTagLanguage = language;
+    }
+    if (entry.bookName) entry.displayReference = buildLocalizedReference(entry, language);
+    if (studiedWords[index].length) {
+      entry.displayStrongsWords = studiedWords[index];
+      entry.displayStrongsWordsLanguage = language;
+    }
+    for (const field of textFields) {
+      if (typeof entry[field] === "string") {
+        entry[field] = localizeReferenceText(entry[field], language);
+        if (entry.source === "exegesis-lab") {
+          entry[field] = localizeStudyBookMentions(entry[field], language);
+        }
+      }
+    }
+  });
   return isList ? entries : entries[0] ?? null;
 };
 
@@ -1016,7 +1077,7 @@ const fetchJournalFont = async (url) => {
   return journalFontCache.get(url);
 };
 
-const configureJournalPdfFonts = async (doc, language) => {
+export const configureJournalPdfFonts = async (doc, language) => {
   if (language.toLowerCase() === "en") {
     return { regular: "Helvetica", bold: "Helvetica-Bold", italic: "Helvetica-Oblique" };
   }
@@ -1165,8 +1226,8 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
         doc.moveDown(0.05);
       }
 
-      if (entry.bookName) {
-        const ref = `${entry.bookName} ${entry.chapter || ''}${entry.verseNumber ? ':' + entry.verseNumber : ''}`;
+      const ref = entry.displayReference;
+      if (ref) {
         doc.fontSize(12).font(fonts.italic).fillColor('#555555').text(`${copy.scripture}: ${ref}`);
         doc.moveDown(0.1);
       }
@@ -1178,7 +1239,7 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
         doc.fontSize(12).font(fonts.italic).fillColor('#666666')
           .text(`\u201C${vInfo.text}\u201D`, { lineGap: 4, align: 'justify' });
         doc.fontSize(12).font(fonts.regular).fillColor('#999999')
-          .text(`\u2014 ${entry.bookName} ${entry.chapter}:${entry.verseNumber} (${vInfo.translationName})`);
+          .text(`\u2014 ${ref} (${vInfo.translationName})`);
         doc.moveDown(0.15);
       }
 
@@ -1231,23 +1292,17 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
         doc.moveDown(0.25);
       }
 
-      if (entry.strongsWords) {
-        try {
-          const words = typeof entry.strongsWords === 'string' ? JSON.parse(entry.strongsWords) : entry.strongsWords;
-          if (Array.isArray(words) && words.length > 0) {
-            doc.fontSize(12).font(fonts.bold).fillColor('#333333').text(`${copy.strongsWords}:`);
-            doc.moveDown(0.15);
-            words.forEach(w => {
-              doc.fontSize(12).font(fonts.regular).fillColor('#555555').text(`  \u2022 ${w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` \u2014 ${w.lemma}` : ''}`);
-            });
-            doc.moveDown(0.25);
-          }
-        } catch (e) {}
+      if (entry.displayStrongsWords?.length) {
+        doc.fontSize(12).font(fonts.bold).fillColor('#333333').text(`${copy.strongsWords}:`);
+        doc.moveDown(0.15);
+        entry.displayStrongsWords.forEach(w => {
+          doc.fontSize(12).font(fonts.regular).fillColor('#555555').text(`  \u2022 ${w.displayLabel || w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` \u2014 ${w.lemma}` : ''}`);
+        });
+        doc.moveDown(0.25);
       }
 
-      if (entry.tags) {
-        const tags = entry.tags.split(',').map(t => t.trim()).filter(Boolean);
-        const label = tags.map(t => `#${t}`).join('  ');
+      if (entry.displayTags?.length) {
+        const label = entry.displayTags.map(t => `#${t}`).join('  ');
         doc.fontSize(12).font(fonts.regular).fillColor('#888888').text(label);
         doc.moveDown(0.25);
       }
@@ -1278,6 +1333,10 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
   }
 
   // Default: txt format
+  const [tagLabels, studiedWords] = await Promise.all([
+    localizeTagLabels(serialized.flatMap(entry => splitTags(entry.tags)), requestedLanguage),
+    localizeStudiedWordGroups(serialized.map(entry => entry.strongsWords), requestedLanguage),
+  ]);
   const lines = [];
   lines.push('╔══════════════════════════════════╗');
   lines.push('       EXEGESIS PROJECT LEGACY LEDGER');
@@ -1296,9 +1355,7 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
     if (entry.mood) {
       lines.push(`Mood: ${entry.mood.charAt(0).toUpperCase() + entry.mood.slice(1)}`);
     }
-    if (entry.bookName) {
-      lines.push(`Passage: ${entry.bookName} ${entry.chapter || ''}${entry.verseNumber ? ':' + entry.verseNumber : ''}`);
-    }
+    if (entry.bookName) lines.push(`Passage: ${buildLocalizedReference(entry, requestedLanguage)}`);
     lines.push(`Source: ${entry.source || 'manual'}`);
     lines.push(`Category: ${entry.category}`);
     lines.push(`Privacy: ${entry.isPublished ? 'Public' : 'Private'}`);
@@ -1332,20 +1389,15 @@ export const exportAllEntries = async (userId, format, ids, requestedLanguage = 
       lines.push(entry.application);
       lines.push('');
     }
-    if (entry.strongsWords) {
+    if (studiedWords[idx].length) {
       lines.push('Studied Strong\'s Words:');
-      try {
-        const words = typeof entry.strongsWords === 'string' ? JSON.parse(entry.strongsWords) : entry.strongsWords;
-        if (Array.isArray(words)) {
-          words.forEach(w => {
-            lines.push(`  \u2022 ${w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` - ${w.lemma}` : ''}`);
-          });
-        }
-      } catch (e) {}
+      studiedWords[idx].forEach(w => {
+        lines.push(`  \u2022 ${w.displayLabel || w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` - ${w.lemma}` : ''}`);
+      });
       lines.push('');
     }
     if (entry.tags) {
-      lines.push(`Tags: ${entry.tags}`);
+      lines.push(`Tags: ${splitTags(entry.tags).map(tag => tagLabels.get(tag)).join(', ')}`);
       lines.push('');
     }
   });
@@ -1490,9 +1542,8 @@ export const exportOneEntry = async (id, userId, format, requestedLanguage = "en
       const moodLabel = pdfEntry.mood.charAt(0).toUpperCase() + pdfEntry.mood.slice(1);
       doc.fontSize(12).font(fonts.regular).fillColor('#8B5CF6').text(`${copy.mood}: ${moodLabel}`);
     }
-    if (pdfEntry.bookName) {
-      const ref = `${pdfEntry.bookName} ${pdfEntry.chapter || ''}${pdfEntry.verseNumber ? ':' + pdfEntry.verseNumber : ''}`;
-      doc.fontSize(12).font(fonts.italic).fillColor(catColor).text(ref);
+    if (pdfEntry.displayReference) {
+      doc.fontSize(12).font(fonts.italic).fillColor(catColor).text(pdfEntry.displayReference);
     }
 
     const catLabel = getJournalCategoryLabel(pdfEntry.category, copy);
@@ -1514,7 +1565,7 @@ export const exportOneEntry = async (id, userId, format, requestedLanguage = "en
         .text(`\u201C${verseInfo.text}\u201D`, { lineGap: 8, align: 'justify' });
       doc.moveDown(0.15);
       doc.fontSize(12).font(fonts.regular).fillColor('#9CA3AF')
-        .text(`\u2014 ${pdfEntry.bookName} ${pdfEntry.chapter}:${pdfEntry.verseNumber} (${verseInfo.translationName})`);
+        .text(`\u2014 ${pdfEntry.displayReference} (${verseInfo.translationName})`);
       doc.moveDown(0.4);
     }
 
@@ -1561,26 +1612,21 @@ export const exportOneEntry = async (id, userId, format, requestedLanguage = "en
     }
 
     // ── Strong's Words ──
-    if (pdfEntry.strongsWords) {
-      try {
-        const words = typeof pdfEntry.strongsWords === 'string' ? JSON.parse(pdfEntry.strongsWords) : pdfEntry.strongsWords;
-        if (Array.isArray(words) && words.length > 0) {
-          sectionHeader({ label: copy.strongsWords, color: '#6B7280' });
-          words.forEach(w => {
-            const label = `${w.surfaceText || w.strongsId || ''}`;
-            const id = w.strongsId ? ` (${w.strongsId})` : '';
-            const lemma = w.lemma ? ` \u2014 ${w.lemma}` : '';
-            doc.fontSize(12).font(fonts.regular).fillColor('#4B5563').text(`  \u2022 ${label}${id}${lemma}`);
-          });
-          doc.moveDown(0.1);
-        }
-      } catch (e) {}
+    if (pdfEntry.displayStrongsWords?.length) {
+      sectionHeader({ label: copy.strongsWords, color: '#6B7280' });
+      pdfEntry.displayStrongsWords.forEach(w => {
+        const label = w.displayLabel || w.surfaceText || w.strongsId || '';
+        const id = w.strongsId ? ` (${w.strongsId})` : '';
+        const lemma = w.lemma ? ` \u2014 ${w.lemma}` : '';
+        doc.fontSize(12).font(fonts.regular).fillColor('#4B5563').text(`  \u2022 ${label}${id}${lemma}`);
+      });
+      doc.moveDown(0.1);
     }
 
     // ── Tags ──
-    if (pdfEntry.tags) {
+    if (pdfEntry.displayTags?.length) {
       sectionHeader({ label: copy.tags, color: '#6B7280' });
-      const tags = pdfEntry.tags.split(',').map(t => t.trim()).filter(Boolean);
+      const tags = pdfEntry.displayTags;
       const tagFontSize = 12;
       const tagPaddingX = 7;
       const tagPaddingY = 4;
@@ -1638,9 +1684,7 @@ export const exportOneEntry = async (id, userId, format, requestedLanguage = "en
   if (entry.mood) {
     lines.push(`Mood: ${entry.mood.charAt(0).toUpperCase() + entry.mood.slice(1)}`);
   }
-  if (entry.bookName) {
-    lines.push(`Passage: ${entry.bookName} ${entry.chapter || ''}${entry.verseNumber ? ':' + entry.verseNumber : ''}`);
-  }
+  if (entry.bookName) lines.push(`Passage: ${buildLocalizedReference(entry, requestedLanguage)}`);
   lines.push(`Source: ${entry.source || 'manual'}`);
   lines.push(`Category: ${entry.category}`);
   lines.push(`Privacy: ${entry.isPublished ? 'Public' : 'Private'}`);
@@ -1674,20 +1718,18 @@ export const exportOneEntry = async (id, userId, format, requestedLanguage = "en
     lines.push(entry.application);
     lines.push('');
   }
-  if (entry.strongsWords) {
+  const [studiedWords] = await localizeStudiedWordGroups([entry.strongsWords], requestedLanguage);
+  if (studiedWords.length) {
     lines.push('Studied Strong\'s Words:');
-    try {
-      const words = typeof entry.strongsWords === 'string' ? JSON.parse(entry.strongsWords) : entry.strongsWords;
-      if (Array.isArray(words)) {
-        words.forEach(w => {
-          lines.push(`  \u2022 ${w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` - ${w.lemma}` : ''}`);
-        });
-      }
-    } catch (e) {}
+    studiedWords.forEach(w => {
+      lines.push(`  \u2022 ${w.displayLabel || w.surfaceText || w.strongsId} (${w.strongsId})${w.lemma ? ` - ${w.lemma}` : ''}`);
+    });
     lines.push('');
   }
   if (entry.tags) {
-    lines.push(`Tags: ${entry.tags}`);
+    const tags = splitTags(entry.tags);
+    const labels = await localizeTagLabels(tags, requestedLanguage);
+    lines.push(`Tags: ${tags.map(tag => labels.get(tag)).join(', ')}`);
     lines.push('');
   }
   lines.push('\u2014 Saved from Exegesis Project Legacy Ledger \u2014');

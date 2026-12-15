@@ -140,7 +140,7 @@ export const saveProgress = async (req, res) => {
 export const getSession = async (req, res) => {
   try {
     const { id } = req.params;
-    const result = await exegesisService.getSession(id, req.user.id, req.body?.lang);
+    const result = await exegesisService.getSession(id, req.user.id, req.body?.lang, req.body?.review === true);
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error('[ExegesisController] getSession error:', error);
@@ -162,7 +162,7 @@ export const abandonSession = async (req, res) => {
 export const exportSessionPdf = async (req, res) => {
   try {
     const { id } = req.params;
-    const result = await exegesisService.exportSessionPdf(id, req.user.id);
+    const result = await exegesisService.exportSessionPdf(id, req.user.id, req.body?.lang);
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error('[ExegesisController] exportSessionPdf error:', error);

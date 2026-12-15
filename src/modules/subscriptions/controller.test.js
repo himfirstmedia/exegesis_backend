@@ -279,6 +279,22 @@ test('checkout rejects the old $7.78 Stripe price before charging', async () => 
 });
 
 describe("getSubscriptionStatus — single-response guarantee", () => {
+  test("localizes tier metadata without changing entitlement codes or prices", async () => {
+    const prisma = getPrisma();
+    prisma.systemUser.findUnique.mockResolvedValueOnce({ subscriptionTier: "free" }).mockResolvedValue(null);
+    const tier = { id: "free", name: "Free", description: "Study tools", features: ["Notes"], price: 0 };
+    prisma.subscriptionTier.findUnique.mockResolvedValueOnce(tier);
+    getStripeInstance().customers.list.mockResolvedValue({ data: [] });
+    require("../../utils/translator.js").translateMany.mockResolvedValueOnce(["Grátis", "Ferramentas de estudo", "Notas"]);
+    const res = makeRes();
+    await getSubscriptionStatus({ user: { id: "u1" }, query: { lang: "pt" } }, res);
+    expect(res.body.returnData).toMatchObject({
+      subscriptionTier: "free",
+      tierMeta: { id: "free", name: "Grátis", description: "Ferramentas de estudo", features: ["Notas"], price: 0 },
+    });
+    expect(tier.features).toEqual(["Notes"]);
+  });
+
   test("free user with NO Stripe customers gets exactly one response (no double send)", async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValueOnce({

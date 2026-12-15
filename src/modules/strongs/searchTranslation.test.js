@@ -1,7 +1,9 @@
 jest.mock('../../services/cacheService.js', () => ({ cache: { get: jest.fn(), set: jest.fn() } }));
 jest.mock('../text-to-text-translation/service.js', () => ({ translateText: jest.fn() }));
+jest.mock('../../utils/translator.js', () => ({ translateText: jest.fn() }));
 import { cache } from '../../services/cacheService.js';
 import { translateText } from '../text-to-text-translation/service.js';
+import { translateText as translateGlossText } from '../../utils/translator.js';
 import { translateSearchPage } from './searchTranslation.js';
 import { AppError } from '../../utils/AppError.js';
 import { errorHandler } from '../../middlewares/errorHandler.middleware.js';
@@ -11,6 +13,7 @@ beforeEach(() => {
   cache.get.mockResolvedValue(null);
   cache.set.mockResolvedValue(true);
   translateText.mockImplementation(async ({ q, target }) => ({ translatedText: `HI:${q}`, target }));
+  translateGlossText.mockImplementation(async q => `HI:${q}`);
 });
 
 it('returns complete translated search entries including grammar, glosses and nested prose', async () => {

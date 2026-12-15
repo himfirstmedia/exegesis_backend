@@ -53,10 +53,10 @@ it('splits an admin word gloss from its canonical original-language text', () =>
     gloss: 'Give Thanks', original: 'יָדָה (yadah)',
   });
   expect(splitSurfaceText('Returned / Came בּוֹא – bo')).toEqual({
-    gloss: 'Returned / Came', original: 'bo',
+    gloss: 'Returned / Came', original: 'בּוֹא bo',
   });
   expect(splitSurfaceText('Commanded צָוָה — tsavah')).toEqual({
-    gloss: 'Commanded', original: 'tsavah',
+    gloss: 'Commanded', original: 'צָוָה tsavah',
   });
   expect(splitSurfaceText('LORD')).toEqual({ gloss: 'LORD', original: '' });
   expect(splitSurfaceText('λόγος')).toEqual({ gloss: '', original: 'λόγος' });
@@ -65,6 +65,12 @@ it('splits an admin word gloss from its canonical original-language text', () =>
   });
   expect(splitSurfaceText('Earth  אֶרֶץ eretz')).toEqual({
     gloss: 'Earth', original: 'אֶרֶץ eretz',
+  });
+  expect(splitSurfaceText('Saw  ra’ah ')).toEqual({
+    gloss: 'Saw', original: 'ra’ah',
+  });
+  expect(splitSurfaceText('Darkness  choshek')).toEqual({
+    gloss: 'Darkness', original: 'choshek',
   });
 });
 
@@ -87,6 +93,34 @@ it('streams an English gloss beside the canonical word-study text', async () => 
     surfaceTextOriginal: 'יָדָה (yadah)',
     strongs: { verseReferences: [{ surfaceText: 'LORD', surfaceTextGloss: 'LORD', surfaceTextOriginal: '', bookName: 'Psalms' }] },
   });
+});
+
+it('streams the daily word-study heading gloss while keeping its transliteration', async () => {
+  bible.getTodaysVerse.mockResolvedValue({ status: 200, data: {
+    id: '12',
+    wordStudies: [{ word: 'Saw  ra’ah ', strongs: 'H7200', definition: 'Means to see.' }],
+  } });
+  const result = await loadReaderSource({ kind: 'daily-verse', params: {} });
+  expect(result.source.wordStudies[0]).toMatchObject({
+    word: 'Saw  ra’ah ',
+    surfaceTextGloss: 'Saw',
+    surfaceTextOriginal: 'ra’ah',
+  });
+});
+
+it('extracts glosses from legacy daily JSON and preserves suffixes and IDs', async () => {
+  const wordStudies = JSON.stringify([
+    { word: 'Ram -ayil', strongsId: 'H352', definition: 'A male sheep.' },
+    { word: 'Slaughtered - Slaughtered', strongsId: 'H7819' },
+    { word: 'Ox-baqar', strongsId: 'H1241' },
+  ]);
+  bible.getTodaysVerse.mockResolvedValue({ status: 200, data: { wordStudies } });
+  const { source } = await loadReaderSource({ kind: 'daily-verse' });
+  expect(JSON.parse(source.wordStudies)).toEqual([
+    { ...JSON.parse(wordStudies)[0], surfaceTextGloss: 'Ram', surfaceTextOriginal: 'ayil' },
+    { ...JSON.parse(wordStudies)[1], surfaceTextGloss: 'Slaughtered', surfaceTextOriginal: 'Slaughtered' },
+    { ...JSON.parse(wordStudies)[2], surfaceTextGloss: 'Ox', surfaceTextOriginal: 'baqar' },
+  ]);
 });
 
 it('loads a Strongs entry by canonical id in English and streams grammar fields', async () => {

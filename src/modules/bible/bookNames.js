@@ -2962,45 +2962,79 @@ export const normalizeBookLanguage = (language) =>
 export const getBookNameMap = (language) =>
   BIBLE_BOOK_NAMES[normalizeBookLanguage(language)] || BIBLE_BOOK_NAMES.en;
 
-export const localizeBookName = (bookName, language) => {
-  if (!bookName) return "";
-  const canonical = BOOK_NAME_ALIASES[bookName] || bookName;
-  return getBookNameMap(language)[canonical] || canonical;
-};
-
-const ALL_REFERENCE_NAMES = [
-  ...new Set([
-    ...Object.keys(BIBLE_BOOK_NAMES.en),
-    ...Object.keys(BOOK_NAME_ALIASES),
-  ]),
-].sort((a, b) => b.length - a.length);
-
 const escapeRegExp = (value) =>
   value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+const foldBookName = value => value.normalize("NFC").trim().toLowerCase();
+const canonicalNames = new Map([
+  ...Object.keys(BIBLE_BOOK_NAMES.en).map(name => [foldBookName(name), name]),
+  ...Object.entries(BOOK_NAME_ALIASES).map(([alias, name]) => [foldBookName(alias), name]),
+  ["revelation of john", "Revelation"],
+]);
+const localizedNames = new Map();
+for (const names of Object.values(BIBLE_BOOK_NAMES)) {
+  for (const [canonical, name] of Object.entries(names)) {
+    const key = foldBookName(name).replace(/\.$/, "");
+    const compact = /[\p{Script=Hangul}\p{Script=Han}\p{Script=Katakana}]/u.test(key)
+      ? key.replace(/ /g, "") : key.replace(/^([1-3]) /, "$1");
+    for (const alias of new Set([key, compact])) {
+      if (!localizedNames.has(alias)) localizedNames.set(alias, canonical);
+      else if (localizedNames.get(alias) !== canonical) localizedNames.set(alias, null);
+    }
+  }
+}
+
+const resolveBookName = (name) => {
+  const key = foldBookName(name).replace(/\.$/, "");
+  return canonicalNames.get(key) || localizedNames.get(key);
+};
+
+export const localizeBookName = (bookName, language) => {
+  if (!bookName) return "";
+  const canonical = resolveBookName(bookName);
+  return getBookNameMap(language)[canonical] || bookName;
+};
+
+const referenceNames = [...new Set([
+  ...canonicalNames.keys(),
+  ...[...localizedNames].filter(([, name]) => name).map(([label]) => label),
+])].sort((a, b) => b.length - a.length).map(escapeRegExp).join("|");
+// Keep formatting such as verse ranges, dotted abbreviations and version tags
+// in the source. Only the recognized book within a citation is substituted.
+const bookReferencePattern = new RegExp(
+  `(^|[^A-Za-z0-9])(${referenceNames})(\\.?)(?=[\\t ]+\\p{Nd}|[\\t ]*\\p{Nd}+[：:])([\\t ]*)`, "giu",
+);
+
+export const bookCitationPattern = () => new RegExp(
+  `(?<![A-Za-z0-9])(?:${referenceNames})\\.?(?:[\\t ]+\\p{Nd}+|\\p{Nd}+(?=[：:]))(?:[：:]\\p{Nd}+)?(?:[-–—]\\p{Nd}+(?:[：:]\\p{Nd}+)?)?`,
+  "giu",
+);
+
+// These book titles can be recognized on their own in study prose. Common
+// words and personal names such as Mark, Job and John require a citation.
+const studyBookNames = [
+  "Song of Solomon", "Song of Songs", "Ecclesiastes", "Deuteronomy", "Lamentations",
+  "Leviticus", "Genesis", "Exodus", "Psalms?", "Proverbs",
+  ...Object.keys(BIBLE_BOOK_NAMES.en).filter(name => /^[1-3] /.test(name)),
+].join("|");
+export const studyBookNamePattern = () => new RegExp(`(?<![A-Za-z0-9])(?:${studyBookNames})(?![A-Za-z0-9])`, "gi");
+const studyBookPattern = studyBookNamePattern();
+
+export const localizeStudyBookMentions = (text, language) =>
+  normalizeBookLanguage(language) === "en" ? text
+    : text.replace(studyBookPattern, book => localizeBookName(book, language));
+
 /**
- * Replace every English book name that is immediately followed by a chapter
+ * Replace every recognized book name that is immediately followed by a chapter
  * number with its localized form. Matching all occurrences (not just the first
  * one) handles references such as "Romans 8:28; Ephesians 2:8". The chapter
  * lookahead keeps ordinary prose that happens to contain a book name intact.
  */
-export const localizeReferenceText = (value, language) => {
-  if (typeof value !== "string") return value;
-  const map = getBookNameMap(language);
-  let text = value.trim();
-  if (!text) return value;
-  for (const name of ALL_REFERENCE_NAMES) {
-    const canonical = BOOK_NAME_ALIASES[name] || name;
-    const localized = map[canonical] || canonical;
-    if (localized === name) continue;
-    const pattern = new RegExp(
-      `(^|[^A-Za-z])${escapeRegExp(name)}(?=\\s+\\d)`,
-      "gi",
-    );
-    text = text.replace(pattern, (match, prefix) => `${prefix}${localized}`);
-  }
-  return text;
-};
+export const localizeReferenceText = (value, language) =>
+  typeof value === "string" ? value.replace(bookReferencePattern, (match, before, book, _dot, space) => {
+    const localized = localizeBookName(book, language);
+    return localized === book ? match : `${before}${localized}${space || " "}`;
+  }) : value;
 
 export const buildLocalizedReference = (record, language) => {
   if (!record) return "";

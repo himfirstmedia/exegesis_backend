@@ -39,6 +39,16 @@ describe('localizeResponseMessage middleware', () => {
     expect(json).toHaveBeenLastCalledWith({ returnCode: 200, returnMessage: 'Plan fetched' });
   });
 
+  test('localizes legacy Bible errors but not nested content or unwrapped records', async () => {
+    const { res, json } = setup({ lang: 'ko', path: '/translations/catalog', statusCode: 400 });
+    const data = { message: 'Reader note', bookName: 'John', translation: 'KJV' };
+    await res.json({ success: false, message: 'Translation ID is required', data });
+    expect(json).toHaveBeenCalledWith({ success: false, message: 'ko:Translation ID is required', data });
+    await res.json(data);
+    expect(json).toHaveBeenLastCalledWith(data);
+    expect(translateText).toHaveBeenCalledTimes(1);
+  });
+
   test('skips the translation endpoints to avoid recursive provider work', async () => {
     const { res, json } = setup({ lang: 'fr', path: '/translation/batch' });
     await res.json({ returnCode: 200, returnMessage: 'Batch translated' });

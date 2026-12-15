@@ -7,6 +7,8 @@ import {
   localizeReferenceText,
   splitCrossReference,
 } from "./bookNames.js";
+import { localizeBookNames } from "../../utils/localizedBookNames.js";
+import { withWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
 
 const VERSE_FIELDS = [
   "title",
@@ -54,13 +56,13 @@ const getTranslationTimeBudget = () => {
   return Number.isInteger(value) && value > 0 ? value : 9000;
 };
 
-const addText = (entries, value, setValue) => {
+const addText = (entries, value, setValue, options = {}) => {
   if (
     typeof value === "string" &&
     value.trim() &&
     !/^https?:\/\/\S+$/i.test(value.trim())
   ) {
-    entries.push({ value, setValue });
+    entries.push({ value, setValue, ...options });
   }
 };
 
@@ -130,18 +132,32 @@ const localizeContentReference = (record, lang) => {
 };
 
 const addWordStudies = (record, entries) => {
-  if (typeof record.wordStudies !== "string") return;
+  const storedAsJson = typeof record.wordStudies === "string";
   try {
-    const values = JSON.parse(record.wordStudies);
+    const values = storedAsJson ? JSON.parse(record.wordStudies) : record.wordStudies;
     if (!Array.isArray(values)) return;
-    const translated = values.map((value) =>
-      value && typeof value === "object" ? { ...value } : value,
-    );
-    translated.forEach((value, index) => {
-      if (!value || typeof value !== "object") return;
-      addText(entries, value.definition, (next) => {
-        translated[index].definition = next;
-        record.wordStudies = JSON.stringify(translated);
+    const translated = values.map(value => value && typeof value === "object" && !Array.isArray(value)
+      ? withWordStudyGloss({ ...value }) : value);
+    const write = () => {
+      record.wordStudies = storedAsJson ? JSON.stringify(translated) : translated;
+    };
+    translated.forEach((value) => {
+      if (!value || typeof value !== "object" || Array.isArray(value)) return;
+      const { surfaceTextGloss: gloss, surfaceTextOriginal: original } = value;
+      if (gloss) {
+        addText(entries, gloss, (next) => {
+          const applied = original ? `${next} — ${original}` : next;
+          if (typeof value.word === "string") value.word = applied;
+          if (typeof value.surfaceText === "string") value.surfaceText = applied;
+          value.surfaceTextGloss = next;
+          write();
+        }, { gloss: true });
+      }
+      ["definition", "customDefinition", "contextualMeaning"].forEach(field => {
+        addText(entries, value[field], (next) => {
+          value[field] = next;
+          write();
+        });
       });
     });
   } catch {
@@ -166,41 +182,57 @@ const translateEntries = async (entries, lang, timeBudgetMs) => {
   const maxItems = getMaxBatchItems();
   const budgetMs = timeBudgetMs ?? getTranslationTimeBudget();
   const startedAt = Date.now();
-  let group = [];
-  let characterCount = 0;
 
-  const flush = async () => {
-    if (!group.length) return;
-    // Keep the budget honest across multiple flushes: remaining budget goes
-    // down as time elapses, so a long devotion cannot exceed the cap in total.
-    const remaining =
-      budgetMs > 0 ? Math.max(budgetMs - (Date.now() - startedAt), 1) : 0;
-    const result = await withTimeout(
-      translateMany(
-        group.map((entry) => entry.value),
-        lang,
-        { throwOnFailure: true, retryUnchanged: true },
-      ),
-      remaining,
-    );
-    result.forEach((translation, index) => {
-      group[index].setValue(translation);
-    });
-    group = [];
-    characterCount = 0;
+  const translateGroup = async (group, options) => {
+    let batch = [];
+    let characterCount = 0;
+
+    const flush = async () => {
+      if (!batch.length) return;
+      // Keep the budget honest across multiple flushes: remaining budget goes
+      // down as time elapses, so a long devotion cannot exceed the cap in total.
+      const remaining =
+        budgetMs > 0 ? Math.max(budgetMs - (Date.now() - startedAt), 1) : 0;
+      const result = await withTimeout(
+        translateMany(
+          batch.map((entry) => entry.value),
+          lang,
+          { throwOnFailure: true, retryUnchanged: true, ...options },
+        ),
+        remaining,
+      );
+      result.forEach((translation, index) => {
+        // Translated prose can still contain English book names — including
+        // references in the middle of a sentence or a name carrying a target
+        // language particle ("Genesis의"). Normalize every prose value before
+        // it is written back, not just the standalone reference fields.
+        batch[index].setValue(
+          batch[index].gloss ? translation : localizeBookNames(translation, lang),
+        );
+      });
+      batch = [];
+      characterCount = 0;
+    };
+
+    for (const entry of group) {
+      if (
+        batch.length >= maxItems ||
+        (batch.length && characterCount + entry.value.length > maxCharacters)
+      ) {
+        await flush();
+      }
+      batch.push(entry);
+      characterCount += entry.value.length;
+    }
+    await flush();
   };
 
-  for (const entry of entries) {
-    if (
-      group.length >= maxItems ||
-      (group.length && characterCount + entry.value.length > maxCharacters)
-    ) {
-      await flush();
-    }
-    group.push(entry);
-    characterCount += entry.value.length;
+  const glossEntries = entries.filter((entry) => entry.gloss);
+  const proseEntries = entries.filter((entry) => !entry.gloss);
+  if (glossEntries.length) {
+    await translateGroup(glossEntries, WORD_STUDY_GLOSS_OPTIONS);
   }
-  await flush();
+  await translateGroup(proseEntries, { qualityRetry: true });
 };
 
 const translateRecord = async (

@@ -63,6 +63,8 @@ const scan = dir => {
     const file = path.join(dir, item.name);
     if (item.isDirectory()) { if (!['assets', 'language-translation', 'services', 'theme', 'types'].includes(item.name)) scan(file); continue; }
     if (!/\.tsx?$/.test(item.name) || /\.(test|spec)\./.test(item.name)) continue;
+    // Publisher abbreviations and edition IDs are navigation data, not UI copy.
+    if (file === path.join(app, 'features/bible/utils/editionBadge.ts')) continue;
     const parsed = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX);
     const visit = node => {
       if (ts.isJsxText(node)) add(node.text.trim());
@@ -72,7 +74,8 @@ const scan = dir => {
         // including support FAQ answers, while excluding paths, keys and code.
         if (/^[A-Z][A-Za-z]*(?:[ .!?…:,]|$)/.test(value) && !/https?:|#[0-9a-f]{3,8}\b/i.test(value) && !isSqlStatement(value) && !/^(?:\.\.?\/|\/|\\)/.test(value) && value.length < 10000) add(value);
         const parent = node.parent;
-        if (ts.isCallExpression(parent) && /^(?:t|text|tt|ui|useTranslation)$/.test(parent.expression.getText(parsed)) && parent.arguments[0] === node) add(value);
+        if (ts.isCallExpression(parent) && /^(?:t|text|tt|ui|useTranslation)$/.test(parent.expression.getText(parsed)) &&
+            parent.arguments[0] === node && !/^[a-z]\w*(?:\.\w+)+$/.test(value)) add(value);
         if (isCopyConstantValue(node)) add(value);
         if (isKeywordValue(node)) add(value);
       }
@@ -82,6 +85,9 @@ const scan = dir => {
   }
 };
 for (const name of ['features', 'component', 'reusable', 'hooks']) scan(path.join(app, name));
+// Older API versions still return these status prefixes to installed clients.
+for (const message of ['Update Failed: ', 'Validation Error: ', 'Profile Updated: ', 'Information updated: ']) add(message);
+walkValues(JSON.parse(fs.readFileSync(path.join(app, 'features/subscription/studyPlanLocales.json'), 'utf8')).en);
 // Web installs the same source-indexed packs from the backend. Its authored
 // labels must participate in the revision too, not just mobile copy.
 const web = path.join(root, 'web/src');
@@ -92,8 +98,12 @@ for (const name of ['features', 'components', 'hooks']) scan(path.join(web, name
 scan(path.join(app, 'features/admin/services'));
 // Global API interceptor feedback is shown through the pack-backed toast
 // wrapper. The api module also holds headers, routes and error codes, so add
-// only the two authored messages instead of scanning the whole directory.
+// only authored messages instead of scanning the whole directory.
 for (const message of [
+  'Queued for sync',
+  'Request failed',
+  'Subscription required',
+  'Subscription expired',
   'The server is busy right now — please try again in a moment.',
   'Session Expired. Please login again.',
 ]) add(message);

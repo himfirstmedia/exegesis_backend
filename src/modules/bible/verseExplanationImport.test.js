@@ -342,6 +342,17 @@ test('allows an explicitly empty cross-reference section', () => {
   expect(entry.crossReferences).toEqual([]);
 });
 
+test('preserves a Meaning definition on the same line as the Strong’s ID', () => {
+  const text = document().replace('Named (H7121 – Qara)\nMeaning: To call or name.',
+    "3. Camped – Hebrew: chanah (חָנָה) – Strong's H2583 Meaning: To encamp.");
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies[0]).toMatchObject({
+    surfaceText: 'Camped - chanah',
+    strongsId: 'H2583',
+    customDefinition: expect.stringContaining('Hebrew: חָנָה\nchanah\nMeaning: To encamp.\nBiblical Significance:'),
+  });
+});
+
 test('accepts a note after an original-language Strong’s reference', () => {
   const text = document().replace(
     /Named \(H7121 – Qara\)/,
@@ -660,6 +671,15 @@ test('preserves sentence-case practical applications with mixed bullets and numb
   ]);
   expect(() => parseExplanationDocument(text.replace('Let faith shape your choices.\n', ''), { isVerse }))
     .toThrow('Missing text for practical applications item 2.');
+});
+
+test('imports final thoughts without a separate takeaways section', () => {
+  const text = document().split('\n1 Takeaways')[0];
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.studyMetadata).toMatchObject({ finalThoughts: 'Let trust guide your choices.', takeaways: [] });
+  expect(() => parseExplanationDocument(`${text}\n1 Takeaways`, { isVerse })).toThrow('Expected takeaways.');
+  expect(() => parseExplanationDocument(text.replace('Final Thoughts', '1 Takeaways\nFinal Thoughts'), { isVerse }))
+    .toThrow('Missing or out-of-order section: takeaways.');
 });
 
 test('keeps all practical applications and takeaways in source order even when numbering skips', () => {
