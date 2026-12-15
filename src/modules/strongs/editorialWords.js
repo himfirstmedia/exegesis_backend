@@ -1,19 +1,12 @@
 import { prisma } from '../../config/db.js';
-import { parseStrongsIds, strongsText } from '../shared-study/normalization.js';
+import { parseStrongsIds, strongsAliases, strongsKey, strongsText } from '../shared-study/normalization.js';
+export { strongsAliases, strongsKey };
 
 // BSB and Berean are aliases in existing editorial/imported records. Keep the
 // stored spelling, but use a common key when combining references.
 export const editionKey = value => ['BSB', 'BEREAN'].includes(String(value || 'BSB').toUpperCase())
   ? 'BSB' : String(value).toUpperCase();
 export const referenceKey = ref => `${ref.bookName}:${ref.chapter}:${ref.verse}:${ref.verseEnd ?? ''}:${editionKey(ref.translation)}`;
-
-export const strongsKey = value => String(value || '').trim().toUpperCase()
-  .replace(/^([HG])0*(\d+)([A-Z]?)$/, '$1$2$3');
-export const strongsAliases = value => {
-  const key = strongsKey(value);
-  const match = key.match(/^([HG])(\d+)([A-Z]?)$/);
-  return match ? [...new Set([`${match[1]}${match[2].padStart(4, '0')}${match[3]}`, key, String(value).trim().toUpperCase()])] : [key];
-};
 
 const parseWords = value => {
   if (Array.isArray(value)) return value;

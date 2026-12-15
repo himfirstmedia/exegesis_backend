@@ -281,8 +281,8 @@ test('saves and reopens Strong’s IDs when the dictionary has no matching entri
     bibleBook: { upsert: jest.fn() },
     bibleEdition: { upsert: jest.fn() },
     scripturePassage: { upsert: jest.fn().mockResolvedValue({ id: 10n }) },
-    strongsDictionary: { findMany: jest.fn().mockResolvedValue([]) },
-    strongsIdentifier: { createMany: jest.fn() },
+    strongsDictionary: { findMany: jest.fn().mockResolvedValue([{ strongsId: 'H0430' }]) },
+    strongsIdentifier: { createMany: jest.fn(), findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
     studyWord: { createManyAndReturn: jest.fn(async ({ data }) =>
       data.map((row, index) => ({ id: BigInt(index + 1), sortOrder: row.sortOrder })).reverse()) },
     studyWordStrong: { createMany: jest.fn() },
@@ -316,18 +316,29 @@ test('saves and reopens Strong’s IDs when the dictionary has no matching entri
   const result = await addVerseExplanation({ ...verse, wordStudies: [
     { surfaceText: 'Word', strongsId: ' h03045a ', customDefinition: 'Editorial meaning' },
     { surfaceText: 'Phrase', strongsId: 'H589/H0430', customDefinition: 'Editorial phrase' },
+    { surfaceText: 'Wind', strongsId: 'H0905', customDefinition: 'Elusive striving' },
+    { surfaceText: 'God', strongsId: 'h0430', customDefinition: 'The covenant God' },
   ] }, 'admin-1');
   expect(result.status).toBe(200);
-  expect(tx.verseWordStudyEntry.createMany.mock.calls[0][0].data.map(row => row.strongsId)).toEqual([null, null]);
+  expect(tx.verseWordStudyEntry.createMany.mock.calls[0][0].data.map(row => row.strongsId)).toEqual([null, null, null, 'H0430']);
   expect(tx.strongsIdentifier.createMany).toHaveBeenCalledTimes(1);
   expect(tx.strongsIdentifier.createMany).toHaveBeenCalledWith({ skipDuplicates: true, data: [
-    { id: 'H03045A', dictionaryId: null }, { id: 'H0430', dictionaryId: null }, { id: 'H589', dictionaryId: null },
+    { id: 'H3045A', dictionaryId: null },
+    { id: 'H430', dictionaryId: 'H0430' },
+    { id: 'H589', dictionaryId: null },
+    { id: 'H905', dictionaryId: null },
   ] });
+  expect(tx.strongsDictionary.findMany).toHaveBeenCalledWith({
+    where: { strongsId: { in: expect.arrayContaining(['H3045A', 'H0430', 'H430', 'H0589', 'H589', 'H0905', 'H905']) } },
+    select: { strongsId: true },
+  });
   expect(tx.studyWord.createManyAndReturn).toHaveBeenCalledTimes(1);
   expect(tx.studyWordStrong.createMany).toHaveBeenCalledTimes(1);
   const expected = [
-    expect.objectContaining({ strongsId: 'H03045A', strongsIds: ['H03045A'], strongs: null, customDefinition: 'Editorial meaning' }),
-    expect.objectContaining({ strongsId: 'H0430/H589', strongsIds: ['H0430', 'H589'], strongs: null, customDefinition: 'Editorial phrase' }),
+    expect.objectContaining({ strongsId: 'H3045A', strongsIds: ['H3045A'], strongs: null, customDefinition: 'Editorial meaning' }),
+    expect.objectContaining({ strongsId: 'H430/H589', strongsIds: ['H430', 'H589'], strongs: null, customDefinition: 'Editorial phrase' }),
+    expect.objectContaining({ strongsId: 'H905', strongsIds: ['H905'], strongs: null, customDefinition: 'Elusive striving' }),
+    expect.objectContaining({ strongsId: 'H430', strongsIds: ['H430'], strongs: null, customDefinition: 'The covenant God' }),
   ];
   expect(result.data.wordStudies).toEqual(expected);
   const reopened = await getVerseExplanationForEdit({ id: 1 });
@@ -340,6 +351,10 @@ test('rejects invalid Strong’s IDs instead of silently dropping them', async (
     { surfaceText: 'Word', strongsId: 'CH3045', customDefinition: 'Editorial meaning' },
   ] }, 'admin-1');
   expect(result).toMatchObject({ status: 400, message: "Word study 1: invalid Strong's ID" });
+  const mixed = await addVerseExplanation({ ...verse, wordStudies: [
+    { surfaceText: 'Word', strongsId: 'H589/H000', customDefinition: 'Editorial meaning' },
+  ] }, 'admin-1');
+  expect(mixed).toMatchObject({ status: 400, message: "Word study 1: invalid Strong's ID" });
   expect(prisma.$transaction).not.toHaveBeenCalled();
 });
 

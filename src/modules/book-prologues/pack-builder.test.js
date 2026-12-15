@@ -119,6 +119,16 @@ test('checkpoints successful batch items before recovery and uses the free-mode 
   expect(objects.has(overviewManifestKey('fr'))).toBe(true);
   expect(result.bookCount).toBe(1);
 });
+test('uses the provider runtime fallback after the free retry adapter cannot translate an echoed heading', async () => {
+  prisma.bookPrologue.findMany.mockResolvedValue([{ ...row(), keyTheme: 'Providence' }]);
+  const primary = jest.fn(async texts => texts.map(text => text === 'Providence' ? 'Providence' : `traduit:${text}`));
+  primary.retry = jest.fn(async texts => texts);
+  primary.fallback = jest.fn(async texts => texts.map(text => text === 'Providence' ? 'Maongozi' : `fallback:${text}`));
+  const result = await buildOverviewPack('sw', { translate: primary, retryDelayMs: 0 });
+  expect(primary.fallback).toHaveBeenCalledWith(['Providence'], 'sw');
+  expect(objects.get(overviewPackKey(result.revision, 'sw')).books.Genesis.keyTheme).toBe('Maongozi');
+  expect(objects.has(overviewManifestKey('sw'))).toBe(true);
+});
 test('a persistently failing book does not prevent caching later books, but no incomplete language manifest is published', async () => {
   prisma.bookPrologue.findMany.mockResolvedValue([row(), row('Exodus', 'God delivers Israel.')]);
   const translate = jest.fn(async texts => texts.map(text => text === row().summary ? '' : `traduit:${text}`));

@@ -68,9 +68,25 @@ export const strongsText = item => {
   return String(ids || item.strongsId || legacy || item.Strongs || '').trim();
 };
 
-// Keep case, leading-zero and suffix handling consistent for both storage paths.
+// Canonical study identifier: uppercase, no leading zeros. Dictionary rows
+// may keep their padded spelling (e.g. G0026), so aliases resolve both forms.
+export const strongsKey = value => String(value || '').trim().toUpperCase()
+  .replace(/^([HG])0*(\d+)([A-Z]?)$/, '$1$2$3');
+export const strongsAliases = value => {
+  const key = strongsKey(value);
+  const match = key.match(/^([HG])(\d+)([A-Z]?)$/);
+  return match ? [...new Set([`${match[1]}${match[2].padStart(4, '0')}${match[3]}`, key, String(value).trim().toUpperCase()])] : [key];
+};
+
+// Keep case, leading-zero and suffix handling consistent for both storage
+// paths. The database identifier constraint uses this canonical shape.
+const STRONGS_ID_PATTERN = /^[HG][1-9][0-9]*[A-Z]?$/;
+export const strongsIdTokens = value =>
+  [...new Set((String(value || '').match(/\b[HG]\d+[a-z]?\b/gi) || []).map(strongsKey))];
 export const parseStrongsIds = value =>
-  [...new Set(value.match(/\b[HG]\d+[a-z]?\b/gi)?.map(id => id.toUpperCase()) || [])];
+  strongsIdTokens(value).filter(id => STRONGS_ID_PATTERN.test(id));
+export const hasInvalidStrongsIds = value =>
+  strongsIdTokens(value).some(id => !STRONGS_ID_PATTERN.test(id));
 
 /** Lossless source archival is separate from normalized live fields. */
 export function normalizeSource(type, row) {
@@ -104,7 +120,7 @@ export function normalizeSource(type, row) {
     if (!item || typeof item !== 'object') { issues.push('words: invalid item'); return null; }
     const strongs = strongsText(item);
     const ids = parseStrongsIds(strongs);
-    if (strongs && !ids.length) issues.push('words: invalid Strong\'s identifier');
+    if (strongs && (!ids.length || hasInvalidStrongsIds(strongs))) issues.push('words: invalid Strong\'s identifier');
     const transliteration = strongs.match(/^(.*?)\s*[-–—]\s*Strong['’]?s\s+/i)?.[1];
     const word = { surfaceText: String(item.surfaceText || item.word || ''), contextualMeaning: String(item.customDefinition || item.definition || ''), strongsIds: ids };
     if (transliteration) word.surfaceText += ` · ${transliteration}`;

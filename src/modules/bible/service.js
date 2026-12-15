@@ -24,7 +24,7 @@ import {
 } from "../../utils/contentLanguage.js";
 import { sharedStudyReaders } from "../shared-study/client.js";
 import { deleteUnusedStudies, hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
-import { parseStrongsIds, strongsText } from "../shared-study/normalization.js";
+import { hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, strongsText } from "../shared-study/normalization.js";
 import { invalidateVerseExplanationCache } from "../ai/service.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 import { browseVerseExplanationPage } from "./verseExplanationBrowse.js";
@@ -1149,7 +1149,7 @@ export const addVerseExplanation = async (data, userId) => {
     const text = strongsText(row);
     return { text, ids: parseStrongsIds(text) };
   });
-  const invalidWordIndex = wordStudyIds.findIndex(({ text, ids }) => text && !ids.length);
+  const invalidWordIndex = wordStudyIds.findIndex(({ text, ids }) => text && (!ids.length || hasInvalidStrongsIds(text)));
   if (invalidWordIndex !== -1) {
     return { status: 400, message: `Word study ${invalidWordIndex + 1}: invalid Strong's ID` };
   }
@@ -1258,21 +1258,31 @@ export const addVerseExplanation = async (data, userId) => {
         );
 
         // A foreign key already present on a legacy row proves the
-        // dictionary entry exists; only look up unfamiliar IDs.
-        const existingStrongIds = new Set((root.wordStudies || []).map(row => row.strongsId).filter(Boolean));
-        const unknownIds = inputStrongIds.filter(id => !existingStrongIds.has(id));
+        // dictionary entry exists; only look up unfamiliar IDs. Identifiers
+        // are canonical (H430) while dictionary rows keep zero padding
+        // (H0430), so resolve aliases and keep the dictionary's actual key
+        // for the legacy foreign key.
+        const dictionaryIds = new Map();
+        for (const row of root.wordStudies || []) {
+          if (row.strongsId) dictionaryIds.set(strongsKey(row.strongsId), row.strongsId);
+        }
+        const unknownIds = inputStrongIds.filter(id => !dictionaryIds.has(id));
         if (unknownIds.length) {
+          const aliases = [...new Set(unknownIds.flatMap(strongsAliases))];
           const existing = await tx.strongsDictionary.findMany({
-            where: { strongsId: { in: unknownIds } },
+            where: { strongsId: { in: aliases } },
             select: { strongsId: true },
           });
-          for (const { strongsId } of existing) existingStrongIds.add(strongsId);
+          for (const { strongsId } of existing) {
+            const key = strongsKey(strongsId);
+            if (!dictionaryIds.has(key)) dictionaryIds.set(key, strongsId);
+          }
         }
 
         preparedWordStudies = submittedWordStudies.map((ws, i) => {
           const { ids } = wordStudyIds[i];
           return {
-            strongsId: ids.length === 1 && existingStrongIds.has(ids[0]) ? ids[0] : null,
+            strongsId: ids.length === 1 ? dictionaryIds.get(ids[0]) ?? null : null,
             surfaceText: ws.surfaceText,
             customDefinition: ws.customDefinition,
             sortOrder: ws.sortOrder,

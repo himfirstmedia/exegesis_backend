@@ -12,15 +12,20 @@ export async function recoverOverviewTranslation(job, source, language, translat
     if (options.signal?.aborted) throw new Error('Overview build interrupted; checkpoints retained');
   };
   const call = (texts, target) => { check(); return abortable(translate(texts, target), options.signal); };
-  const one = async text => {
+  const callFallback = (texts, target) => {
+    check();
+    return abortable(options.fallback(texts, target), options.signal);
+  };
+  const translateOne = async (translator, text) => {
     const protectedText = protectUiText(text);
-    const response = await call([protectedText.text], language);
+    const response = await translator([protectedText.text], language);
     let value = protectedText.restore(response?.[0]);
     // Literal-span recovery is useful for actual interpolation tokens, not an
     // unchanged request that merely returned an empty string.
-    if (!value && protectedText.text !== text) value = await translateUiSpans(text, language, call);
+    if (!value && protectedText.text !== text) value = await translateUiSpans(text, language, translator);
     return localizeBookNames(value, language);
   };
+  const one = text => translateOne(call, text);
   let issue = options.reason || 'EMPTY_TRANSLATION';
   for (let attempt = 1; attempt <= 3; attempt++) {
     check();
@@ -61,6 +66,21 @@ export async function recoverOverviewTranslation(job, source, language, translat
       }
     } catch (error) {
       check(); // Cancellation/lease loss must escape, not consume retries.
+      if (error?.code === 'FREE_PROVIDER_COOLDOWN') throw error;
+      issue = safeFreeProviderReason(error);
+    }
+  }
+  // Some short headings/cognates are echoed unchanged by Google's free
+  // endpoint even though the configured runtime provider translates them.
+  // Try that provider once after the bounded free-provider recovery budget.
+  if (typeof options.fallback === 'function') {
+    try {
+      const value = await translateOne(callFallback, job.text);
+      const problem = overviewTranslationIssue(job, value, source, language);
+      if (problem === null) return value;
+      issue = problem;
+    } catch (error) {
+      check();
       if (error?.code === 'FREE_PROVIDER_COOLDOWN') throw error;
       issue = safeFreeProviderReason(error);
     }

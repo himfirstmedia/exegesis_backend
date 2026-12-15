@@ -1,5 +1,6 @@
 import { createFreeTranslationSession, freeProviderError, safeFreeProviderReason } from '../../../scripts/free-translation-session.mjs';
 import { translateWithGoogleFree, translateWithGoogleFreeAlternative } from '../../../scripts/google-translate.mjs';
+import { makeOverviewFreeProvider } from './pack-provider.js';
 
 const fixture = () => {
   let clock = 0;
@@ -57,6 +58,15 @@ test('cancelled requests do not issue HTTP or increase outage counters', async (
   const f = fixture(); const controller = new AbortController(); controller.abort();
   await expect(f.session.fetch('https://example.com', { signal: controller.signal })).rejects.toBeDefined();
   expect(f.fetch).not.toHaveBeenCalled(); expect(f.session.cooldown).toBeNull();
+});
+test('build provider exposes the runtime fallback for recovery after free-provider retries', async () => {
+  const primary = jest.fn();
+  const alternative = jest.fn();
+  const fallback = jest.fn().mockResolvedValue(['Maongozi']);
+  const provider = makeOverviewFreeProvider(primary, alternative, fallback);
+  const bound = provider.forBuild({});
+  await expect(bound.fallback(['Providence'], 'sw')).resolves.toEqual(['Maongozi']);
+  expect(fallback).toHaveBeenCalledWith(['Providence'], 'sw', expect.objectContaining({ failFast: true }));
 });
 test('managed Google clients propagate 429/403 immediately instead of hiding them behind internal retries', async () => {
   for (const status of [429, 403]) {

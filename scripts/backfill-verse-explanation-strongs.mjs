@@ -38,7 +38,7 @@ function plan(explanations) {
       const label = word.surfaceText.trim();
       const matches = review.filter(([order, surface]) => word.sortOrder === order && label === surface);
       const ids = matches.length === 1 ? matches[0][2] : null;
-      if (!ids || ids.some(id => !/^H\d+$/.test(id))) {
+      if (!ids || ids.some(id => !/^H[1-9][0-9]*[A-Z]?$/.test(id))) {
         result.unresolved.push(`${ref}, word ${word.sortOrder + 1}: ${label}`);
         continue;
       }

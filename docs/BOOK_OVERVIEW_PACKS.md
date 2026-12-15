@@ -146,6 +146,17 @@ sweeps. Check DB/R2 connectivity and provider availability if publication remain
 pending. Inspect `--dry-run` to distinguish missing source records from missing
 translations. Do not delete another publisher's active Redis locks.
 
+### Short headings echoed unchanged by the free provider
+
+Some short headings are legitimately unchanged in the target language (for
+example `Testament` in French, German, Romanian and Polish). Those native
+equivalents are accepted. When Google's free endpoints echo any other short
+heading unchanged, recovery now makes one bounded fallback call through the
+existing runtime translation provider chain before reporting the book
+incomplete. This does not change runtime request priority or publish English
+fallbacks; unchanged prose, altered placeholders and empty output still fail
+validation.
+
 ### Repeated failures at the same Genesis counts
 
 The original validator rejected legitimate unchanged person-name headings such

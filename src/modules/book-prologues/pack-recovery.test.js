@@ -43,6 +43,21 @@ test('shared provider cooldown escapes immediately instead of retrying every chu
   await expect(recoverOverviewTranslation(job('God is faithful.'), source, 'fr', translate, { retryDelayMs: 0 })).rejects.toMatchObject({ code: 'FREE_PROVIDER_COOLDOWN' });
   expect(translate).toHaveBeenCalledTimes(1);
 });
+test('uses the runtime fallback after free providers fail on unchanged short headings', async () => {
+  const translate = jest.fn().mockResolvedValue(['Providence']);
+  const fallback = jest.fn().mockResolvedValue(['Uangalizi wa Mungu']);
+  expect(await recoverOverviewTranslation(job('Providence', 'mainThemes'), source, 'sw', translate, { retryDelayMs: 0, fallback }))
+    .toBe('Uangalizi wa Mungu');
+  expect(translate).toHaveBeenCalledTimes(3);
+  expect(fallback).toHaveBeenCalledWith(['Providence'], 'sw');
+});
+test('fallback failures still return a bounded reason', async () => {
+  const translate = jest.fn().mockResolvedValue(['Providence']);
+  const fallback = jest.fn().mockResolvedValue(['Providence']);
+  const onFailure = jest.fn();
+  expect(await recoverOverviewTranslation(job('Providence', 'mainThemes'), source, 'sw', translate, { retryDelayMs: 0, fallback, onFailure })).toBeNull();
+  expect(onFailure).toHaveBeenCalledWith({ reason: 'UNCHANGED_SOURCE' });
+});
 test('provider diagnostics distinguish safe HTTP errors from generic failures', async () => {
   const translate = jest.fn().mockRejectedValue(Object.assign(new Error('private message'), { code: 'HTTP_503' }));
   const onRetry = jest.fn();

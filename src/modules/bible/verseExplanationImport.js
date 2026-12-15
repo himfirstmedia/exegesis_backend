@@ -1,4 +1,4 @@
-import { canonicalBook, parseStrongsIds, same } from '../shared-study/normalization.js';
+import { canonicalBook, hasInvalidStrongsIds, parseStrongsIds, same } from '../shared-study/normalization.js';
 import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
 
 const space = String.raw`[^\S\r\n]`;
@@ -318,7 +318,7 @@ function parseWordStudies(text) {
     const strongsIds = ids === null ? [] : parseStrongsIds(ids);
     const continuation = text.slice(match.index + match[0].length, matches[sortOrder + 1]?.match.index);
     const body = clean(`${sortOrder === 0 && preamble ? `${preamble}\n\n` : ''}${inline ?? ''}${continuation}`);
-    if ((ids !== null && !strongsIds.length) || !body) throw new Error(`Incomplete word study: ${surface}.`);
+    if ((ids !== null && (!strongsIds.length || hasInvalidStrongsIds(ids))) || !body) throw new Error(`Incomplete word study: ${surface}.`);
     const label = surface.trim();
     const name = transliteration.trim();
     return {

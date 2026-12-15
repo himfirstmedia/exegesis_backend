@@ -1,6 +1,6 @@
 import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
 import { planRowPatch } from '../../utils/rowPatch.js';
-import { SCALARS, mergeStudy, normalizeSource, same } from './normalization.js';
+import { SCALARS, mergeStudy, normalizeSource, same, strongsAliases, strongsKey } from './normalization.js';
 
 export const studyInclude = {
   passage: { include: { book: true } },
@@ -273,17 +273,33 @@ async function writeWords(tx, studyId, current, words) {
   if (removedLinks.length) await tx.studyWordStrong.deleteMany({ where: { OR: removedLinks } });
   const identifiers = [...new Set([...patch.create.flatMap(word => word.strongsIds), ...links.map(link => link.strongsId)])];
   if (identifiers.length) {
-    const dictionary = await tx.strongsDictionary.findMany({ where: { strongsId: { in: identifiers } }, select: { strongsId: true } });
-    const dictionaryIds = new Set(dictionary.map(row => row.strongsId));
+    // Dictionary rows keep their historical zero-padded spelling (G0026), while
+    // identifiers are canonical (G26); resolve both forms and store the
+    // dictionary's actual key in the foreign key.
+    const dictionary = await tx.strongsDictionary.findMany({
+      where: { strongsId: { in: [...new Set(identifiers.flatMap(strongsAliases))] } },
+      select: { strongsId: true },
+    });
+    const dictionaryIds = new Map();
+    for (const { strongsId } of dictionary) {
+      const key = strongsKey(strongsId);
+      if (!dictionaryIds.has(key)) dictionaryIds.set(key, strongsId);
+    }
     await tx.strongsIdentifier.createMany({
-      data: identifiers.map(id => ({ id, dictionaryId: dictionaryIds.has(id) ? id : null })),
+      data: identifiers.map(id => ({ id, dictionaryId: dictionaryIds.get(id) ?? null })),
       skipDuplicates: true,
     });
     // Existing identifiers for formerly missing dictionary rows may need linking.
     if (dictionaryIds.size) {
-      const existing = await tx.strongsIdentifier.findMany({ where: { id: { in: [...dictionaryIds] } }, select: { id: true, dictionaryId: true } });
+      const existing = await tx.strongsIdentifier.findMany({
+        where: { id: { in: [...dictionaryIds.keys()] } },
+        select: { id: true, dictionaryId: true },
+      });
       for (const { id, dictionaryId } of existing) {
-        if (id !== dictionaryId) await tx.strongsIdentifier.update({ where: { id }, data: { dictionaryId: id } });
+        const target = dictionaryIds.get(id);
+        if (target && dictionaryId !== target) {
+          await tx.strongsIdentifier.update({ where: { id }, data: { dictionaryId: target } });
+        }
       }
     }
   }

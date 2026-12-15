@@ -86,6 +86,7 @@ export async function buildOverviewPack(language, options = {}) {
     const result = await translateBatch({ q: texts, source: 'en', target, format: 'text', requireChanged: true });
     return result.translations.map(item => item?.translatedText);
   });
+  const fallbackTranslate = options.fallbackTranslate || provider?.fallback;
   try {
     check();
     const key = overviewPackKey(snapshot.revision, language);
@@ -175,6 +176,7 @@ export async function buildOverviewPack(language, options = {}) {
             const detail = { language, bookName, index, field: job.field, key: job.key };
             const value = await recoverOverviewTranslation(job, source, language, retryTranslate, {
               check, signal: options.signal, retryDelayMs: options.retryDelayMs,
+              fallback: fallbackTranslate,
               reason: rejections.get(index) || overviewTranslationIssue(job, values[index], source, language),
               onRetry: retry => options.onRetry?.({ ...detail, ...retry }),
               onFailure: failure => rejections.set(index, failure.reason),

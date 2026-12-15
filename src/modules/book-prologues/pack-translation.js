@@ -25,12 +25,21 @@ function personNames(source) {
   return names;
 }
 
+// Words that are genuinely identical in the target language (cognates, loan
+// terms, and the app's existing French UI headings) must not fail validation.
+const UNCHANGED_ALLOWED = {
+  fr: new Set(['Introduction', 'Application', 'Conclusion', 'Question', 'Questions', 'Testament']),
+  de: new Set(['Testament']),
+  ro: new Set(['Testament']),
+  pl: new Set(['Testament']),
+};
+
 export function overviewTranslationIssue(job, value, source, language) {
   if (typeof value !== 'string' || !value.trim()) return 'EMPTY_TRANSLATION';
   if (!validUiText(job.text, value)) return 'ALTERED_PLACEHOLDERS';
   if (value.trim() !== job.text.trim()) return null;
   if (['author', 'keyPeople', 'dateWritten', 'locationWritten'].includes(job.field)) return null;
-  if (language === 'fr' && ['Introduction', 'Application', 'Conclusion', 'Question', 'Questions'].includes(value.trim())) return null;
+  if (UNCHANGED_ALLOWED[language]?.has(value.trim())) return null;
   // Single proper names and punctuation-only name chains can legitimately be
   // identical across languages. An English sentence mentioning a name cannot.
   const names = personNames(source);

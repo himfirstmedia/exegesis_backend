@@ -1,4 +1,4 @@
-const { normalizeSource, mergeStudy, sourceHash, editionId } = require('./normalization.js');
+const { normalizeSource, mergeStudy, sourceHash, editionId, parseStrongsIds, strongsKey, hasInvalidStrongsIds } = require('./normalization.js');
 
 const daily = (extra = {}) => ({ id: 1n, bookName: 'Genesis', chapter: 3n, verseNumber: 6n, verseEnd: 10n, bibleVersion: 'BSB', explanation: 'Original explanation', takeaways: '["First\\nsecond paragraph","Another"]', ...extra });
 
@@ -43,13 +43,25 @@ test('preserves compound Strong’s identities without inventing dictionary defi
 test.each([
   ['G11', ['G11']],
   ['g11', ['G11']],
-  ['H0853', ['H0853']],
+  ['H0853', ['H853']],
+  ['H0905', ['H905']],
+  ['h0905', ['H905']],
   ['H430a', ['H430A']],
-  ['H589/H430', ['H589', 'H430']],
+  ['H0430a', ['H430A']],
+  ['H589/H0430', ['H589', 'H430']],
 ])('accepts real-world Strong’s variant %s', (strongsId, expected) => {
   const result = normalizeSource('verse', daily({ wordStudies: [{ surfaceText: 'Word', strongsId, customDefinition: 'Meaning' }] }));
   expect(result.status).toBe('LINKED');
   expect(result.payload.study.words[0].strongsIds).toEqual(expected);
+});
+
+test('normalizes and deduplicates zero-padded Strong’s identifiers before persistence', () => {
+  expect(parseStrongsIds('H0905/H905/h0905a/H905A')).toEqual(['H905', 'H905A']);
+  expect(strongsKey(' h03045a ')).toBe('H3045A');
+  expect(hasInvalidStrongsIds('H589/H000')).toBe(true);
+  const result = normalizeSource('verse', daily({ wordStudies: [{ surfaceText: 'Word', strongsId: 'H589/H000', customDefinition: 'Meaning' }] }));
+  expect(result.status).toBe('INVALID');
+  expect(result.issues).toContain("words: invalid Strong's identifier");
 });
 
 test('parses en-dash references, quotations and commentary without overwriting Scripture', () => {

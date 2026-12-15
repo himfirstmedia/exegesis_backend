@@ -9,6 +9,12 @@ test('French name-only genealogy chains are valid without forcing a fake transla
   const text = 'Abraham → Isaac → Jacob → Joseph';
   expect(overviewTranslationIssue(job(text, 'summary', 'summary'), text, source, 'fr')).toBeNull();
 });
+test.each(['fr', 'de', 'ro', 'pl'])('accepts the native Testament heading unchanged in %s', language => {
+  expect(overviewTranslationIssue(job('Testament', 'background', 'background'), 'Testament', source, language)).toBeNull();
+});
+test('does not accept an unchanged English Testament heading in an unrelated language', () => {
+  expect(overviewTranslationIssue(job('Testament', 'background', 'background'), 'Testament', source, 'es')).toBe('UNCHANGED_SOURCE');
+});
 test('ordinary unchanged prose, unknown names and English connectives are still rejected', () => {
   for (const text of ['Abraham trusts God and follows his calling.', 'Creation', 'Unknown Person', 'Abraham and Sarah']) {
     expect(overviewTranslationIssue(job(text), text, source, 'fr')).toBe('UNCHANGED_SOURCE');
