@@ -28,7 +28,7 @@ import { hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, stro
 import { invalidateVerseExplanationCache } from "../ai/service.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 import { browseVerseExplanationPage } from "./verseExplanationBrowse.js";
-import { withWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
+import { withWordStudyGloss, withWordStudyDisplay, wordStudyGlossInput, translatedWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
 
 const sharedStudy = () => sharedStudyReaders(prisma);
 
@@ -1007,12 +1007,21 @@ export const getVerseExplanation = async (data) => {
 
   if (target.toLowerCase() !== "en") {
     const wordStudies = serialized.wordStudies.map(withWordStudyGloss);
-    const glosses = wordStudies.filter(study => study.surfaceTextGloss);
-    const translatedGlosses = glosses.length
-      ? await translateMany(glosses.map(study => study.surfaceTextGloss), target, WORD_STUDY_GLOSS_OPTIONS)
-        .catch(() => glosses.map(() => ""))
-      : [];
-    glosses.forEach((study, index) => { study.surfaceTextGloss = translatedGlosses[index]; });
+    const glossOptions = { ...WORD_STUDY_GLOSS_OPTIONS, throwOnFailure: false };
+    const glosses = wordStudies.map(study => study.surfaceTextGloss || "");
+    const inputs = wordStudies.map((study, index) => glosses[index]
+      ? wordStudyGlossInput(glosses[index], study.customDefinition) : "");
+    const translateGlosses = async () => {
+      if (!glosses.some(Boolean)) return glosses;
+      const contextual = await translateMany(inputs, target, glossOptions).catch(() => []);
+      const translated = glosses.map((gloss, index) => gloss
+        ? translatedWordStudyGloss(contextual[index], gloss, inputs[index] !== gloss) : "");
+      const missing = glosses.map((gloss, index) => gloss && !translated[index] && inputs[index] !== gloss ? gloss : "");
+      if (!missing.some(Boolean)) return translated;
+      const fallback = await translateMany(missing, target, glossOptions).catch(() => []);
+      return translated.map((text, index) => text || (missing[index]
+        ? translatedWordStudyGloss(fallback[index], missing[index], false) : ""));
+    };
     // Recursive translation for structured content
     const translateDeep = async (obj) => {
       if (typeof obj === "string") return translateLongText(obj, target);
@@ -1030,7 +1039,7 @@ export const getVerseExplanation = async (data) => {
     };
 
     // We only translate the user-facing content fields
-    const translatedContent = await translateDeep({
+    const [translatedGlosses, translatedContent] = await Promise.all([translateGlosses(), translateDeep({
       exegesis: serialized.exegesis,
       studyMetadata: serialized.studyMetadata,
       wordStudies: wordStudies.map((ws) => ({
@@ -1046,7 +1055,7 @@ export const getVerseExplanation = async (data) => {
       themes: serialized.themes.map((t) => ({
         themeName: t.themeName,
       })),
-    });
+    })]);
 
     // Merge translated parts back into serialized record
     serialized.exegesis = {
@@ -1058,7 +1067,7 @@ export const getVerseExplanation = async (data) => {
       ...translatedContent.studyMetadata,
     };
     serialized.wordStudies = wordStudies.map((ws, i) => ({
-      ...ws,
+      ...withWordStudyDisplay(ws, translatedGlosses[i]),
       ...translatedContent.wordStudies[i],
     }));
     serialized.practicalApps = serialized.practicalApps.map((pa, i) => ({
@@ -2054,7 +2063,7 @@ export const getTodaysVerse = async (data = {}) => {
     .toLowerCase();
   if (normLang === "en") return todaysVerseResult;
 
-  const translationKey = `todays-verse:v11:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-verse:v12:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: todaysVerseResult,
@@ -2149,7 +2158,7 @@ export const getTodaysDevotion = async (data = {}) => {
     .toLowerCase();
   if (normLang === "en") return result;
 
-  const translationKey = `todays-devotion:v11:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-devotion:v12:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: result,

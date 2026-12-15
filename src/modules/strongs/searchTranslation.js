@@ -1,7 +1,7 @@
 import { streamReaderTranslation } from '../reader-stream/service.js';
 import { serializeBigInt } from '../../utils/helpers.js';
 import { AppError } from '../../utils/AppError.js';
-import { withSurfaceGloss } from './surfaceText.js';
+import { withSurfaceGloss, withWordStudyGloss, withWordStudyDisplay } from './surfaceText.js';
 
 // Reuse the reader's complete prose traversal, canonical-value protection,
 // provider validation and cache. A search page is published atomically rather
@@ -11,7 +11,7 @@ export async function translateSearchPage(entries, language = 'en') {
     if (Array.isArray(value)) return value.map(prepare);
     if (!value || typeof value !== 'object') return value;
     const result = Object.fromEntries(Object.entries(value).map(([key, child]) => [key, prepare(child)]));
-    return withSurfaceGloss(result);
+    return 'customDefinition' in result ? withWordStudyGloss(result) : withSurfaceGloss(result);
   };
   let current;
   let complete = false;
@@ -30,5 +30,11 @@ export async function translateSearchPage(entries, language = 'en') {
     },
   });
   if (!complete) throw new AppError(503, 'Dictionary translation temporarily unavailable, please retry', failure);
-  return current.data.map(entry => ({ ...entry, contentLanguage: language }));
+  return current.data.map(entry => ({
+    ...entry,
+    ...(language !== 'en' && Array.isArray(entry.contextualStudies) && {
+      contextualStudies: entry.contextualStudies.map(study => withWordStudyDisplay(study)),
+    }),
+    contentLanguage: language,
+  }));
 }

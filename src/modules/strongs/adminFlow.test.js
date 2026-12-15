@@ -131,6 +131,26 @@ it('opens and finds a study-only ID without inventing a dictionary definition', 
   expect((await searchStrongs('H1121', 2, 0, 'en', 'Greek')).data.total).toBe(0);
 });
 
+it('pages global Browse details without truncating the legacy entry response', async () => {
+  prisma.strongsDictionary.findUnique.mockResolvedValue({ strongsId: 'H0935', shortDefinition: 'come' });
+  prisma.verseWordStudy.findMany.mockResolvedValue([1, 2, 3, 4].map(verse => ({
+    strongsId: 'H0935', bookName: 'Genesis', chapter: 1, verse, translation: 'BSB',
+    surfaceText: 'Returned–Bo', adminExplanation: `Meaning ${verse}`,
+  })));
+  const first = await getStrongsEntry('H935', 'en', { studyOffset: 0 });
+  const second = await getStrongsEntry('H935', 'en', { studyOffset: 3 });
+  const legacy = await getStrongsEntry('H935', 'en');
+  expect(first.data).toMatchObject({ strongsId: 'H0935', contextualStudyCount: 4, nextStudyOffset: 3 });
+  expect(first.data.contextualStudies).toHaveLength(3);
+  expect(first.data.verseReferences).toBeUndefined();
+  expect(second.data).toMatchObject({
+    nextStudyOffset: null,
+    contextualStudies: [{ customDefinition: 'Meaning 4', reference: { verseNumber: 4 } }],
+  });
+  expect(legacy.data.contextualStudies).toHaveLength(4);
+  expect(legacy.data.verseReferences).toHaveLength(4);
+});
+
 it('loads current detail attachments and includes editorial-only words in Study Verse', async () => {
   const word = { strongsId: 'G0026', shortDefinition: 'love', verseExplanationWordStudies: [] };
   prisma.strongsDictionary.findUnique.mockResolvedValue(word);

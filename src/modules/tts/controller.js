@@ -3,20 +3,26 @@ import { formatApiResponse } from "../../utils/helpers.js";
 
 export const speak = async (req, res) => {
   try {
-    const { text, voiceId, speed, provider, lang, language } = req.body;
+    const { text, voiceId, speed, provider, lang, language, requireLanguage } = req.body;
     if (!text || !text.trim()) {
       return res.status(400).json(formatApiResponse({ status: 400, message: "Text is required" }));
+    }
+    const requestedLanguage = lang || language;
+    if (requireLanguage === true && !ttsService.hasEdgeVoiceForLanguage(requestedLanguage)) {
+      return res.status(422).json(formatApiResponse({ status: 422, message: "No voice available for this language" }));
     }
     // Clamp speed so the client cannot request garbled (>2x) or unusable
     // (<0.5x) playback; Lordsbook clamps on the way through, but guard at the
     // edge too so Edge and any future provider are protected.
     const clampedSpeed = Math.min(2.0, Math.max(0.5, Number(speed) || 1));
+    const pronunciationProvider = requireLanguage === true ? ttsService.getPronunciationProvider(requestedLanguage) : null;
     const result = await ttsService.synthesize(
       text,
-      voiceId,
+      pronunciationProvider === "lordsbook" && /^en(?:[-_]|$)/i.test(requestedLanguage.trim()) ? "bm_george" : voiceId,
       clampedSpeed,
-      provider,
-      lang || language,
+      pronunciationProvider || provider,
+      requestedLanguage,
+      requireLanguage === true && req.body.priority === "low" ? "low" : "high",
     );
     const audioBuffer = Buffer.isBuffer(result) ? result : result.audioBuffer;
     res.set({
@@ -26,7 +32,7 @@ export const speak = async (req, res) => {
     });
     res.send(audioBuffer);
   } catch (error) {
-    const status = error?.statusCode || 500;
+    const status = error?.statusCode || (ttsService.classifyEdgeError(error).code === "rate_limited" ? 429 : 500);
     console.warn(
       `[TTS] speak failed (${error?.code || "error"}): ${error.message}`,
     );

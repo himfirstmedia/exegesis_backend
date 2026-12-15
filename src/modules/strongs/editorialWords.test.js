@@ -63,6 +63,22 @@ it('ignores malformed legacy JSON safely', async () => {
   expect(await getEditorialReferences({ bookName: 'John' })).toEqual([]);
 });
 
+it('uses the saved Verse Explanation word before a daily-study word in Browse previews', async () => {
+  const sharedWord = (surfaceText, verse, explanations) => ({
+    surfaceText, contextualMeaning: `Meaning of ${surfaceText}`, strongLinks: [{ strongsId: 'H905' }],
+    study: { explanations, bibleEditionId: 'BSB', themes: [],
+      passage: { startChapter: 4, startVerse: verse, book: { name: 'Ecclesiastes' } } },
+  });
+  prisma.studyWord.findMany.mockResolvedValue([
+    sharedWord('Daily gloss', 1, []), sharedWord('Handful – Mela', 6, [{ id: 15136n }]),
+  ]);
+  const refs = await getEditorialReferences({ strongsIds: ['H0905'] });
+  const [entry] = withEditorialReferences([{ strongsId: 'H0905' }], refs);
+  expect(entry.contextualStudies.map(study => study.surfaceText)).toEqual(['Handful – Mela', 'Daily gloss']);
+  expect(entry.contextualStudies[0].reference.verseNumber).toBe(6);
+  expect(entry.verseReferences.map(ref => ref.verse)).toEqual([1, 6]);
+});
+
 it('matches padded IDs and keeps distinct notes on the same linked passage', async () => {
   const study = { bibleEditionId: 'BSB', passage: {
     startChapter: 1, endChapter: 1, startVerse: 2, endVerse: 3, book: { name: 'Genesis' },

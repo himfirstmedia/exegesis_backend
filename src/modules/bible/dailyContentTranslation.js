@@ -8,7 +8,7 @@ import {
   splitCrossReference,
 } from "./bookNames.js";
 import { localizeBookNames } from "../../utils/localizedBookNames.js";
-import { withWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
+import { withWordStudyGloss, withWordStudyDisplay, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
 
 const VERSE_FIELDS = [
   "title",
@@ -143,13 +143,11 @@ const addWordStudies = (record, entries) => {
     };
     translated.forEach((value) => {
       if (!value || typeof value !== "object" || Array.isArray(value)) return;
-      const { surfaceTextGloss: gloss, surfaceTextOriginal: original } = value;
+      const { surfaceTextGloss: gloss } = value;
       if (gloss) {
         addText(entries, gloss, (next) => {
-          const applied = original ? `${next} — ${original}` : next;
-          if (typeof value.word === "string") value.word = applied;
-          if (typeof value.surfaceText === "string") value.surfaceText = applied;
-          value.surfaceTextGloss = next;
+          Object.assign(value, withWordStudyDisplay(value, next));
+          if (typeof value.word === "string") value.word = value.displaySurfaceText;
           write();
         }, { gloss: true });
       }

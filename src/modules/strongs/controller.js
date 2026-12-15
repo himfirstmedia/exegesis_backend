@@ -6,7 +6,7 @@ import { NotFoundError, ValidationError } from '../../utils/AppError.js';
 export const getStrongsEntry = asyncHandler(async (req, res) => {
   const { strongsId } = req.params;
   const { lang, bookName, studyOffset } = req.query;
-  const result = await strongsService.getStrongsEntry(strongsId, lang, { bookName, studyOffset: Number(studyOffset) || 0 });
+  const result = await strongsService.getStrongsEntry(strongsId, lang, { bookName, studyOffset });
   res.json(formatApiResponse(result));
 });
 

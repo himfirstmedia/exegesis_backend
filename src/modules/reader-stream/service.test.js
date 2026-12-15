@@ -228,7 +228,28 @@ it('uses gloss translation for a stored daily heading and keeps its canonical fi
   }));
   expect(translateText).not.toHaveBeenCalled();
   const patch = events.find(item => item.event === 'patch');
-  expect(JSON.parse(patch.data.changes.wordStudies)).toEqual([{ ...row, surfaceTextGloss: '숫양' }]);
+  expect(JSON.parse(patch.data.changes.wordStudies)).toEqual([{
+    ...row, surfaceTextGloss: '숫양', canonicalSurfaceText: 'Ram -ayil', displaySurfaceText: '숫양 — ayil',
+  }]);
+  expect(events.at(-1).data.complete).toBe(true);
+});
+
+it('streams a contextualized verse word heading with its original transliteration and ID', async () => {
+  translateGlossText.mockResolvedValue('Mot biblique : [Repos]');
+  translateText.mockResolvedValue({ translatedText: 'Définition traduite.', target: 'fr' });
+  const events = [];
+  const row = { surfaceTextGloss: 'Rest', surfaceTextOriginal: 'Nachath', surfaceText: 'Rest–Nachath',
+    customDefinition: 'Quietness rather than toil.', strongsId: 'H5183', strongsIds: ['H5183'] };
+  await streamReaderTranslation({
+    kind: 'verse-explanation', source: { wordStudies: [row] }, fields: ['wordStudies'], language: 'fr',
+    emit: async (event, data) => events.push({ event, data }),
+  });
+  expect(translateGlossText).toHaveBeenCalledWith('Bible word (Quietness rather than toil.): [Rest]', 'fr', expect.any(Object));
+  const patches = events.filter(item => item.event === 'patch');
+  expect(patches[0].data.changes.wordStudies).toMatchObject([{
+    surfaceText: 'Repos — Nachath', displaySurfaceText: 'Repos — Nachath', canonicalSurfaceText: 'Rest–Nachath',
+    strongsId: 'H5183', strongsIds: ['H5183'],
+  }]);
   expect(events.at(-1).data.complete).toBe(true);
 });
 

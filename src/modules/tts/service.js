@@ -308,6 +308,8 @@ const EDGE_VOICES = [
   edgeVoice("Alina (Female)", "ro-RO-AlinaNeural", "ro"),
   edgeVoice("Nestoras (Male)", "el-GR-NestorasNeural", "el"),
   edgeVoice("Athina (Female)", "el-GR-AthinaNeural", "el"),
+  edgeVoice("Avri (Male)", "he-IL-AvriNeural", "he"),
+  edgeVoice("Hila (Female)", "he-IL-HilaNeural", "he"),
   edgeVoice("Rafiki (Male)", "sw-KE-RafikiNeural", "sw"),
   edgeVoice("Zuri (Female)", "sw-KE-ZuriNeural", "sw"),
   edgeVoice("Angelo (Male)", "fil-PH-AngeloNeural", "fil"),
@@ -345,6 +347,7 @@ const EDGE_DEFAULT_VOICE_BY_LANGUAGE = {
   uk: "uk-UA-OstapNeural",
   ro: "ro-RO-EmilNeural",
   el: "el-GR-NestorasNeural",
+  he: "he-IL-AvriNeural",
   sw: "sw-KE-RafikiNeural",
   fil: "fil-PH-AngeloNeural",
 };
@@ -979,8 +982,15 @@ const edgeVoiceFromRequest = (voiceId) => {
 const normalizeTtsLanguage = (language) => {
   if (typeof language !== "string") return null;
   const primary = language.trim().toLowerCase().split(/[-_]/)[0];
-  return EDGE_DEFAULT_VOICE_BY_LANGUAGE[primary] ? primary : null;
+  return Object.hasOwn(EDGE_DEFAULT_VOICE_BY_LANGUAGE, primary) ? primary : null;
 };
+
+export const hasEdgeVoiceForLanguage = language => Boolean(normalizeTtsLanguage(language));
+
+export const getPronunciationProvider = language =>
+  getEffectiveTtsProvider() === "lordsbook" && normalizeLordsbookLanguage(language)
+    ? "lordsbook"
+    : "edge";
 
 const edgeVoiceLanguage = (voiceId) =>
   EDGE_VOICES.find((voice) => voice.voiceId === voiceId)?.language || null;
@@ -1477,6 +1487,7 @@ export const synthesize = async (
   speed = DEFAULT_TTS_SPEED,
   providerLock = null,
   language = null,
+  priority = "high",
 ) => {
   const requestedProvider =
     providerLock === "lordsbook" || providerLock === "edge"
@@ -1494,7 +1505,7 @@ export const synthesize = async (
             text,
             voiceId,
             speed,
-            "high",
+            priority,
             language,
           ),
           provider: "lordsbook",
@@ -1516,8 +1527,7 @@ export const synthesize = async (
       edgeVoice,
       speed,
       defaultEdgeVoiceForLanguage(language),
-      // `/tts/speak` only serves foreground playback, so use the express client.
-      "high",
+      priority,
     ),
     provider: "edge",
   };

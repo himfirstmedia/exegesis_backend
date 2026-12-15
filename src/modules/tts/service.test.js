@@ -39,6 +39,7 @@ import {
   synthesizeWithTimings,
   resetLordsbookBreaker,
   resolveEdgeVoiceForLanguage,
+  getPronunciationProvider,
   defaultEdgeVoiceForLanguage,
   classifyEdgeError,
   getEdgeCooldown,
@@ -48,6 +49,7 @@ import {
   LORDSBOOK_DEFAULT_VOICE_BY_LANGUAGE,
   getLordsbookVoiceCacheMarker,
 } from "./service.js";
+import { speak } from "./controller.js";
 
 // Source of truth: the gateway's `GET /voices` response. Any voice mapped for a
 // language MUST exist here, otherwise the provider answers 500
@@ -165,8 +167,34 @@ describe("TTS voice defaults", () => {
   test("defaultEdgeVoiceForLanguage maps supported languages", () => {
     expect(defaultEdgeVoiceForLanguage("ru")).toBe("ru-RU-DmitryNeural");
     expect(defaultEdgeVoiceForLanguage("hi")).toBe("hi-IN-MadhurNeural");
+    expect(resolveEdgeVoiceForLanguage(DEFAULT_EDGE_VOICE, "he")).toBe("he-IL-AvriNeural");
+    expect(resolveEdgeVoiceForLanguage("he-IL-HilaNeural", "he-IL")).toBe("he-IL-HilaNeural");
+    expect(resolveEdgeVoiceForLanguage(DEFAULT_EDGE_VOICE, "el")).toBe("el-GR-NestorasNeural");
     expect(defaultEdgeVoiceForLanguage("xx")).toBe(DEFAULT_EDGE_VOICE);
     expect(defaultEdgeVoiceForLanguage(null)).toBe(DEFAULT_EDGE_VOICE);
+  });
+
+  test("pronunciation rejects a language with no matching voice", async () => {
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await speak({ body: { text: "Shalom", lang: "xx", requireLanguage: true } }, res);
+    expect(res.status).toHaveBeenCalledWith(422);
+    expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ returnMessage: "No voice available for this language" }));
+  });
+
+  test("pronunciation uses the configured reader provider only if it speaks the word's language", () => {
+    expect(getPronunciationProvider("en")).toBe("edge");
+    process.env.TTS_PROVIDER = "lordsbook";
+    process.env.LORDSBOOK_TTS_ENABLE = "true";
+    expect(getPronunciationProvider("en-GB")).toBe("lordsbook");
+    expect(getPronunciationProvider("fr")).toBe("lordsbook");
+    expect(getPronunciationProvider("el")).toBe("edge");
+    expect(getPronunciationProvider("he")).toBe("edge");
+  });
+
+  test("returns upstream throttling as HTTP 429 for pronunciation", async () => {
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await speak({ body: { text: "rate limited", lang: "en", requireLanguage: true } }, res);
+    expect(res.status).toHaveBeenCalledWith(429);
   });
 
   test("getStatus reports TTS enabled", () => {

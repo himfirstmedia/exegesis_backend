@@ -4,7 +4,7 @@ import { cache } from '../../services/cacheService.js';
 import { localizeBookNames } from '../../utils/localizedBookNames.js';
 import { isGrammarCognate } from './grammar.js';
 import { translateText as translateGlossText } from '../../utils/translator.js';
-import { WORD_STUDY_GLOSS_OPTIONS } from '../strongs/surfaceText.js';
+import { withWordStudyDisplay, wordStudyGlossInput, translatedWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from '../strongs/surfaceText.js';
 
 export const MAX_READER_CHARACTERS = 100_000;
 export const MAX_READER_CHUNKS = 600;
@@ -42,7 +42,8 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
   }
   // Bumped whenever post-translation normalization changes so cached documents
   // cannot keep serving older prose (for example untranslated book names).
-  const key = `v4:${kind}:${scope || ''}:${language}:${plan.sourceVersion}`;
+  const version = plan.jobs.some(job => job.glossContext) || fields.includes('wordStudies') ? 'v5' : 'v4';
+  const key = `${version}:${kind}:${scope || ''}:${language}:${plan.sourceVersion}`;
   const cached = await cache.get('reader-stream', key).catch(() => null);
   checkAbort(signal);
   const pendingFields = completed => [...new Set(plan.jobs.slice(completed).map(job => job.field))];
@@ -74,7 +75,19 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
     await emit('done', { ...common, complete: true, completed: plan.jobs.length, pendingFields: [] });
     return;
   }
-  let current = plan.render(values);
+  const render = values => {
+    const data = plan.render(values);
+    if (Array.isArray(data.wordStudies)) {
+      data.wordStudies = data.wordStudies.map(item => withWordStudyDisplay(item));
+    } else if (typeof data.wordStudies === 'string' && data.wordStudies.trimStart().startsWith('[')) {
+      try {
+        const words = JSON.parse(data.wordStudies);
+        if (Array.isArray(words)) data.wordStudies = JSON.stringify(words.map(item => withWordStudyDisplay(item)));
+      } catch { /* Legacy prose can start with a bracket. */ }
+    }
+    return data;
+  };
+  let current = render(values);
   await emit('meta', { ...common, data: stamp(current, resumeAt < plan.jobs.length), completed: resumeAt,
     pendingFields: pendingFields(resumeAt), ...(resumeAt ? { resumed: true } : {}) });
   // At most two chunks of bounded look-ahead, but publish strictly in order.
@@ -86,6 +99,13 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
     inflight.set(index, Promise.resolve().then(async () => {
       checkAbort(signal);
       if (job.key === 'surfaceTextGloss' && translate === translateText) {
+        const input = wordStudyGlossInput(job.text, job.glossContext);
+        if (input !== job.text) {
+          const contextual = await translateGlossText(input, language, WORD_STUDY_GLOSS_OPTIONS).catch(() => '');
+          const gloss = translatedWordStudyGloss(contextual, job.text, true);
+          if (gloss) return { translatedText: gloss, target: language };
+          checkAbort(signal);
+        }
         const translatedText = await translateGlossText(job.text, language, WORD_STUDY_GLOSS_OPTIONS);
         return { translatedText, target: language };
       }
@@ -143,7 +163,7 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
       return; // Never certify source fallbacks or skip a missing chunk.
     }
     values.push(text);
-    const next = plan.render(values);
+    const next = render(values);
     const changes = {}; const append = {};
     for (const field of plan.fields) {
       if (JSON.stringify(next[field]) === JSON.stringify(current[field])) continue;

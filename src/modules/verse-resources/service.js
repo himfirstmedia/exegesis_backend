@@ -5,7 +5,7 @@ import { cache } from '../../services/cacheService.js';
 import { getVerse, getCatalog } from '../bible-translations/service.js';
 import { normalizeLanguage, translateMany, translateResult } from '../../utils/translator.js';
 import { localizeBookNames } from '../../utils/localizedBookNames.js';
-import { withWordStudyGloss } from '../strongs/surfaceText.js';
+import { withWordStudyGloss, withWordStudyDisplay, translatedWordStudyGloss } from '../strongs/surfaceText.js';
 import { sharedStudyReaders } from '../shared-study/client.js';
 import { strongsText } from '../shared-study/normalization.js';
 
@@ -599,12 +599,15 @@ export async function translateResourceData(resource, lang) {
     if (item.ref) item.displayReference = localizeBookNames(item.ref, target);
     if (item.bookName) item.displayBookName = localizeBookNames(item.bookName, target);
   };
-  const addGloss = item => {
+  const addGloss = (item, display = false) => {
     const heading = item.surfaceText || item.word;
     if (!heading || heading === item.transliteration || heading === item.originalWord || heading === item.strongs) return;
-    const { surfaceTextGloss, surfaceTextOriginal } = withWordStudyGloss(item);
-    if (surfaceTextOriginal) item.surfaceTextOriginal = surfaceTextOriginal;
-    addText(surfaceTextGloss, value => { item.surfaceTextGloss = value; });
+    const parts = withWordStudyGloss(item);
+    if (parts.surfaceTextOriginal) item.surfaceTextOriginal = parts.surfaceTextOriginal;
+    addText(parts.surfaceTextGloss, value => {
+      if (display) Object.assign(item, withWordStudyDisplay(parts, translatedWordStudyGloss(value, parts.surfaceTextGloss, false)));
+      else item.surfaceTextGloss = value;
+    });
   };
   resource.verseReferences?.forEach(item => {
     addReference(item);
@@ -617,7 +620,7 @@ export async function translateResourceData(resource, lang) {
     addText(item.commentary, value => { item.commentary = value; });
   });
   resource.wordStudies?.forEach((item) => {
-    addGloss(item);
+    addGloss(item, true);
     addText(item.partOfSpeech, value => { item.partOfSpeech = value; });
     addText(item.fullDefinition, value => { item.fullDefinition = value; });
     addText(item.meaning, value => { item.meaning = value; });

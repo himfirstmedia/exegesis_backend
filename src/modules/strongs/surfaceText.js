@@ -46,7 +46,7 @@ export function splitSurfaceText(value, { compactDash = false } = {}) {
   if (!text) return { gloss: '', original: '' };
   // An ASCII hyphen with no spaces is ambiguous, so only accept the compact
   // editor format in word-study headings, not in general dictionary text.
-  const split = text.match(/^(.+?)(?:[ \t]*[—–][ \t]*|[ \t]+-[ \t]*|[ \t]*-[ \t]+)(.+)$/u) ||
+  const split = text.match(/^(.+?)(?:[^\S\r\n]*[—–][^\S\r\n]*|[^\S\r\n]+-[^\S\r\n]*|[^\S\r\n]*-[^\S\r\n]+)(.+)$/u) ||
     (compactDash && text.match(/^([\p{Lu}][\p{Script=Latin}\p{M}]+)-([\p{Ll}][\p{Script=Latin}\p{M}'’]*)$/u));
   if (split) {
     const leading = split[1].trim();
@@ -85,11 +85,40 @@ export const withWordStudyGloss = item => {
   return { ...item, surfaceTextGloss: gloss, surfaceTextOriginal: original };
 };
 
+export function wordStudyGlossInput(gloss, definition) {
+  const context = typeof definition === 'string' ? definition.trim().replace(/\s+/g, ' ').slice(0, 180) : '';
+  return context ? `Bible word (${context}): [${gloss}]` : gloss;
+}
+
+export function translatedWordStudyGloss(value, gloss, contextual) {
+  if (typeof value !== 'string') return '';
+  const text = contextual
+    ? value.match(/[\[［【]([^[\]［］【】]+)[\]］】]\s*[.!。]?\s*$/u)?.[1]?.trim()
+    : value.trim();
+  return text && text.toLowerCase() !== gloss.trim().toLowerCase() ? text : '';
+}
+
+/** Compose translated reader headings without changing the stored spelling. */
+export function withWordStudyDisplay(item, gloss = item?.surfaceTextGloss) {
+  if (!item || typeof gloss !== 'string') return item;
+  const canonical = item.canonicalSurfaceText ?? item.surfaceText ?? item.word;
+  if (typeof canonical !== 'string') return item;
+  const original = item.surfaceTextOriginal;
+  const display = [gloss, original].filter(Boolean).join(' — ');
+  return {
+    ...item,
+    canonicalSurfaceText: canonical,
+    surfaceTextGloss: gloss,
+    ...(display && { displaySurfaceText: display }),
+    ...(gloss && typeof item.surfaceText === 'string' && { surfaceText: display }),
+  };
+}
+
 export const withStrongsGloss = data => {
   if (!data || typeof data !== 'object') return data;
   const next = { ...data };
   if (Array.isArray(next.contextualStudies)) {
-    next.contextualStudies = next.contextualStudies.map(withSurfaceGloss);
+    next.contextualStudies = next.contextualStudies.map(withWordStudyGloss);
   }
   if (Array.isArray(next.verseReferences)) {
     next.verseReferences = next.verseReferences.map(withSurfaceGloss);

@@ -7,6 +7,7 @@ export { strongsAliases, strongsKey };
 export const editionKey = value => ['BSB', 'BEREAN'].includes(String(value || 'BSB').toUpperCase())
   ? 'BSB' : String(value).toUpperCase();
 export const referenceKey = ref => `${ref.bookName}:${ref.chapter}:${ref.verse}:${ref.verseEnd ?? ''}:${editionKey(ref.translation)}`;
+const isVerseExplanation = ref => Boolean(ref.fromVerseExplanation || ref.source === 'explanation');
 
 const parseWords = value => {
   if (Array.isArray(value)) return value;
@@ -77,6 +78,7 @@ export async function getEditorialReferences({ bookName, chapter, verse, strongs
         study: {
           select: {
             bibleEditionId: true,
+            explanations: { take: 1, select: { id: true } },
             passage: { select: {
               startChapter: true, startVerse: true, endChapter: true, endVerse: true,
               book: { select: { name: true } },
@@ -121,7 +123,8 @@ export async function getEditorialReferences({ bookName, chapter, verse, strongs
         chapter: ref.startChapter, verse: ref.startVerse, translation: bibleEditionId,
         ...(ref.startChapter === ref.endChapter && ref.endVerse > ref.startVerse ? { verseEnd: ref.endVerse } : {}),
         surfaceText: word.surfaceText, adminExplanation: word.contextualMeaning,
-        sortOrder: word.sortOrder, themes: word.study.themes.map(theme => theme.text), source: 'shared' });
+        sortOrder: word.sortOrder, themes: word.study.themes.map(theme => theme.text), source: 'shared',
+        fromVerseExplanation: Boolean(word.study.explanations?.length) });
     }
   }
   for (const row of detailed) {
@@ -166,10 +169,13 @@ export function withEditorialReferences(entries, references) {
       // Normalized explanation > standalone attachment > legacy resource.
       if (!merged.has(key)) merged.set(key, ref);
     }
-    const verseReferences = [...merged.values()].map(({ strongsId, sortOrder, themes, source, ...ref }) => ref);
+    const verseReferences = [...merged.values()].map(({ strongsId, sortOrder, themes, source, fromVerseExplanation, ...ref }) => ref);
     const contextualStudies = [];
     const seen = new Set();
-    for (const ref of refs) {
+    // Browse takes the first contextual study as its preview. Prefer an
+    // authored Verse Explanation while retaining the existing link precedence.
+    const contextualRefs = [...refs].sort((left, right) => Number(isVerseExplanation(right)) - Number(isVerseExplanation(left)));
+    for (const ref of contextualRefs) {
       const first = merged.get(referenceKey(ref));
       if (typeof ref.adminExplanation !== 'string' || !ref.adminExplanation.trim() ||
         (ref !== first && typeof first.adminExplanation === 'string' && first.adminExplanation.trim() &&

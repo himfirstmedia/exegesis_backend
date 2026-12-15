@@ -10,7 +10,7 @@ const METADATA = new Set(['id', 'bookName', 'chapter', 'verse', 'verseNumber', '
   'verseEnd', 'reference', 'ref', 'passageReference', 'bibleVersion', 'translation',
   'displayDate', 'displayTime', 'createdOn', 'updatedOn', 'chapters', 'isPublished',
   'published', 'sortOrder', 'order', 'wordOrder', 'range', 'strongsId', 'strongsIds',
-  'verseRefs', 'originalWord', 'original', 'surfaceText', 'surfaceTextOriginal', 'word',
+  'verseRefs', 'originalWord', 'original', 'surfaceText', 'surfaceTextOriginal', 'canonicalSurfaceText', 'displaySurfaceText', 'word',
   'transliteration', 'pronunciation', 'language', 'usageCount', 'url', 'href', 'author',
   'toolType', 'strongs', 'lemma', 'grammar', 'morphology', 'abbreviation', 'type', 'code',
   'slug', 'key', 'verseWords']);
@@ -50,7 +50,7 @@ export function splitReaderText(value, maxCharacters = CHUNK_CHARACTERS) {
 export function buildReaderPlan(source, fields, atomicFields = [], { chunkCharacters = CHUNK_CHARACTERS } = {}) {
   const jobs = [];
   const literal = (value, display = false) => ({ kind: 'literal', value, display });
-  const build = (value, key, field, atomic = false) => {
+  const build = (value, key, field, atomic = false, glossContext) => {
     atomic ||= atomicFields.includes(key);
     if (typeof value === 'string') {
       // Bible versions, names, original-language words, Strong's ids, etc.
@@ -70,7 +70,7 @@ export function buildReaderPlan(source, fields, atomicFields = [], { chunkCharac
         }) };
       return { kind: 'text', atomic, chunks: splitReaderText(value, chunkCharacters).map(chunk => {
         const index = jobs.length;
-        jobs.push({ text: chunk.text, field, key });
+        jobs.push({ text: chunk.text, field, key, ...(glossContext && { glossContext }) });
         return { index, separator: chunk.separator };
       }) };
     }
@@ -78,7 +78,8 @@ export function buildReaderPlan(source, fields, atomicFields = [], { chunkCharac
     if (value && typeof value === 'object') return { kind: 'object', fields: Object.entries(value)
       // Preserve every structural property (ids, grammar tags, word order,
       // study-tool metadata) while translating the prose inside it.
-      .map(([name, item]) => [name, build(item, name, field, atomic)]) };
+      .map(([name, item]) => [name, build(item, name, field, atomic,
+        name === 'surfaceTextGloss' ? value.customDefinition : undefined)]) };
     return literal(value);
   };
   const nodes = fields.filter(field => source[field] != null).map(field => [field, build(source[field], field, field)]);

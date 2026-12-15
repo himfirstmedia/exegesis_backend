@@ -69,6 +69,8 @@ describe("daily content translation", () => {
     expect(JSON.parse(result.wordStudies)).toEqual([
       {
         word: "AR:loved",
+        canonicalSurfaceText: "loved",
+        displaySurfaceText: "AR:loved",
         strongs: "G25",
         definition: "AR:to love",
         surfaceTextGloss: "AR:loved",
@@ -98,6 +100,8 @@ describe("daily content translation", () => {
     expect(JSON.parse(result.wordStudies)).toEqual([
       {
         word: "AR:Saw — ra’ah",
+        canonicalSurfaceText: "Saw  ra’ah ",
+        displaySurfaceText: "AR:Saw — ra’ah",
         strongs: "H7200",
         definition: "AR:Means to see.",
         surfaceTextGloss: "AR:Saw",
@@ -105,6 +109,8 @@ describe("daily content translation", () => {
       },
       {
         word: "AR:Good — tob",
+        canonicalSurfaceText: "Good   tob ",
+        displaySurfaceText: "AR:Good — tob",
         strongs: "H2895",
         definition: "AR:Means good.",
         surfaceTextGloss: "AR:Good",
@@ -112,6 +118,8 @@ describe("daily content translation", () => {
       },
       {
         surfaceText: "AR:Darkness — choshek",
+        canonicalSurfaceText: "Darkness  choshek",
+        displaySurfaceText: "AR:Darkness — choshek",
         strongs: "H2822",
         definition: "AR:Refers to darkness.",
         surfaceTextGloss: "AR:Darkness",
@@ -119,6 +127,8 @@ describe("daily content translation", () => {
       },
       {
         word: "AR:Give Thanks — יָדָה (yadah)",
+        canonicalSurfaceText: "Give Thanks — יָדָה (yadah)",
+        displaySurfaceText: "AR:Give Thanks — יָדָה (yadah)",
         strongs: "H3034",
         definition: "AR:To praise.",
         surfaceTextGloss: "AR:Give Thanks",

@@ -9,7 +9,7 @@ jest.mock("../../modules/bible-translations/service.js", () => ({
   getVerse: jest.fn(),
 }));
 jest.mock("../../services/cacheService.js", () => ({
-  cache: { get: jest.fn(), set: jest.fn(), del: jest.fn() },
+  cache: { get: jest.fn(), set: jest.fn(), del: jest.fn(), getOrSet: jest.fn() },
 }));
 jest.mock("../../utils/translator.js", () => ({
   normalizeLanguage: jest.fn((lang) =>
@@ -26,8 +26,9 @@ jest.mock("./dailyContentTranslation.js", () => ({
   translateDailyVerseContent: jest.fn(),
 }));
 
-import { getAllVersesExplanation, getVerseExplanationForEdit } from "./service.js";
+import { getAllVersesExplanation, getVerseExplanation, getVerseExplanationForEdit } from "./service.js";
 import { prisma } from "../../config/db.js";
+import { cache } from "../../services/cacheService.js";
 import { translateMany } from "../../utils/translator.js";
 import { invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 
@@ -59,6 +60,31 @@ test("looks up editable content by exact reference without translating it", asyn
     where: { bookName_chapter_verseNumber: { bookName: "John", chapter: 3n, verseNumber: 16n } },
   }));
   expect(translateMany).not.toHaveBeenCalled();
+});
+
+test("returns localized surface text with its transliteration, canonical heading and Strong’s IDs", async () => {
+  const headings = ["Handful – Mela", "Rest –Nachath", "Rest– Nachath", "Rest–Nachath", "Pursuit — Ra'yown", "λόγος"];
+  const rows = headings.map((surfaceText, index) => ({
+    surfaceText, strongsId: index === 0 ? "H4393" : "H5183",
+    customDefinition: "A word in Ecclesiastes.",
+  }));
+  cache.getOrSet.mockResolvedValueOnce({ ...record(), wordStudies: rows, practicalApps: [], crossReferences: [], themes: [] });
+  translateMany
+    .mockResolvedValueOnce(["Mot biblique : [Poignée]", "Mot biblique : [Repos]", "Repos sans marqueurs", "Mot biblique : [Repos]", "Mot biblique : [Poursuite]", ""])
+    .mockResolvedValueOnce(["", "", "Repos", "", "", ""]);
+  const result = await getVerseExplanation({ bookName: "Ecclesiastes", chapter: 4, verseNumber: 6, lang: "fr" });
+  expect(translateMany).toHaveBeenCalledWith([
+    "Bible word (A word in Ecclesiastes.): [Handful]",
+    ...Array(3).fill("Bible word (A word in Ecclesiastes.): [Rest]"),
+    "Bible word (A word in Ecclesiastes.): [Pursuit]",
+    "",
+  ], "fr", expect.objectContaining({ preferGoogle: true }));
+  const labels = ["Poignée — Mela", ...Array(3).fill("Repos — Nachath"), "Poursuite — Ra'yown", "λόγος"];
+  expect(result.data.wordStudies).toEqual(headings.map((heading, index) => expect.objectContaining({
+    canonicalSurfaceText: heading, surfaceText: labels[index], displaySurfaceText: labels[index],
+    strongsId: rows[index].strongsId, strongsIds: [rows[index].strongsId],
+  })));
+  expect(rows.map(row => row.surfaceText)).toEqual(headings);
 });
 
 describe("getAllVersesExplanation localization", () => {

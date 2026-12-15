@@ -31,9 +31,22 @@ it('returns complete translated search entries including grammar, glosses and ne
     crossReferences: 'Psalms 1:3',
   });
   expect(entry.contextualStudies[0]).toMatchObject({ surfaceTextGloss: 'HI:Give Thanks',
+    displaySurfaceText: 'HI:Give Thanks — יָדָה', canonicalSurfaceText: 'Give Thanks — יָדָה',
     surfaceTextOriginal: 'יָדָה', themes: ['HI:Praise'], customDefinition: 'HI:A study.',
     reference: { bookName: 'Psalms', chapter: 1 },
     crossReferences: [{ ref: 'John 1:1', text: 'HI:A related passage.' }],
+  });
+});
+
+it('translates a compact study heading in context and preserves the transliteration', async () => {
+  translateGlossText.mockResolvedValueOnce('Mot biblique : [Repos]');
+  const [entry] = await translateSearchPage([{
+    strongsId: 'H5183', contextualStudies: [{ surfaceText: 'Rest–Nachath', customDefinition: 'Quietness rather than toil.' }],
+  }], 'fr');
+  expect(translateGlossText).toHaveBeenCalledWith('Bible word (Quietness rather than toil.): [Rest]', 'fr', expect.any(Object));
+  expect(entry.contextualStudies[0]).toMatchObject({
+    surfaceText: 'Repos — Nachath', displaySurfaceText: 'Repos — Nachath',
+    surfaceTextGloss: 'Repos', surfaceTextOriginal: 'Nachath', canonicalSurfaceText: 'Rest–Nachath',
   });
 });
 

@@ -39,7 +39,7 @@ export const getRandomWordsSchema = z.object({
 export const getStrongsEntrySchema = z.object({
   lang,
   bookName: z.enum(CANONICAL_BOOK_ORDER).optional(),
-  studyOffset: z.coerce.number().int().min(0).optional(),
+  studyOffset: z.coerce.number().int().nonnegative().optional(),
 });
 
 export const getRelatedWordsSchema = z.object({ lang });

@@ -118,7 +118,7 @@ const addCrossReferenceTexts = async (entries, translation) => {
   }));
 };
 
-export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyOffset = 0 } = {}) => {
+export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyOffset } = {}) => {
   // Editorial records can change independently (explanation/resource editors).
   // Read them fresh; translation itself remains content-key cached.
 
@@ -160,24 +160,29 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
   const [entry, refs] = await Promise.all([
     findDictionaryEntry(strongsId, query), getEditorialReferences({ strongsId, ...(bookName ? { bookName } : {}) }),
   ]);
-  if (bookName) {
-    if (!entry && !refs.length) return { status: 404, message: 'Strong’s entry not found for this book' };
-    const [word] = withEditorialReferences([
-      entry ? { ...entry, hasDictionaryEntry: true } : studyOnlyEntry(strongsKey(strongsId)),
-    ], refs);
+  const pageStudies = async (word) => {
     const { contextualStudies: studies, verseReferences, ...fields } = word;
-    const contextualStudies = studies.slice(studyOffset, studyOffset + BROWSE_STUDIES_LIMIT);
-    const next = studyOffset + contextualStudies.length;
+    const offset = studyOffset ?? 0;
+    const contextualStudies = studies.slice(offset, offset + BROWSE_STUDIES_LIMIT);
+    const next = offset + contextualStudies.length;
     const [data] = await translateSearchPage([{
       ...fields, contextualStudies, contextualStudyCount: studies.length,
       nextStudyOffset: next < studies.length ? next : null,
     }], lang);
     return { status: 200, message: 'Strong’s word studies fetched successfully', data };
+  };
+  if (bookName) {
+    if (!entry && !refs.length) return { status: 404, message: 'Strong’s entry not found for this book' };
+    const [word] = withEditorialReferences([
+      entry ? { ...entry, hasDictionaryEntry: true } : studyOnlyEntry(strongsKey(strongsId)),
+    ], refs);
+    return pageStudies(word);
   }
 
   if (!entry) {
     if (refs.length) {
       const [study] = withEditorialReferences([studyOnlyEntry(strongsKey(strongsId))], refs);
+      if (studyOffset !== undefined) return pageStudies(study);
       return translateResponse({ status: 200, message: 'Strong’s verse studies fetched successfully', data: study }, lang);
     }
     return { status: 404, message: 'Strongs entry not found' };
@@ -208,6 +213,7 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
 
   delete enrichedEntry.verseExplanationWordStudies;
   const [currentEntry] = withEditorialReferences([enrichedEntry], refs);
+  if (studyOffset !== undefined) return pageStudies(currentEntry);
   // Attach the reader-language gloss split from every saved surface text, so
   // full entries (random Browse details) carry the same localized word labels
   // as the paged list rows.
