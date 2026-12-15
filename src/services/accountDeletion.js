@@ -112,6 +112,7 @@ export const deleteUserAccount = async ({
       subscriptionTier: "free",
       accessExpiresAt: null,
       stripeSubscriptionId: null,
+      failedRenewalInvoiceId: null,
       profilePhotoUrl: null,
       coverPhotoUrl: null,
     },

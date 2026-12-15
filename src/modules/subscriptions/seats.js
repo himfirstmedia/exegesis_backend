@@ -60,7 +60,7 @@ export async function getSeatEntitlement(memberId) {
 export async function listSeats(req, res, next) {
   try {
     const account = await prisma.systemUser.findUnique({
-      where: { id: req.user.id }, select: { ...ownerFields, emailVerified: true },
+      where: { id: req.user.id }, select: { ...ownerFields, emailVerified: true, failedRenewalInvoiceId: true },
     });
     if (account?.accountStatus !== 'active') return reply(res, 403, 'Account unavailable');
     const now = new Date();
@@ -82,6 +82,7 @@ export async function listSeats(req, res, next) {
     return reply(res, 200, 'Plan members retrieved', {
       limit: owner ? account.subscriptionSeatLimit : 0,
       billingInterval: tierInterval(account.subscriptionTier),
+      renewalGraceUntil: account.failedRenewalInvoiceId && account.stripeSubscriptionId ? account.accessExpiresAt : null,
       members: members.map((member, index) => ({ ...member, withinLimit: index < capacity(account) })),
       membership: current ? { id: current.id, ownerName: ownerName(current.owner), active: await seatHasAccess(prisma, current) } : null,
       personalPlanBlocksAcceptance: hasPersonalPlan(account, now),

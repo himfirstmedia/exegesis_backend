@@ -9,7 +9,8 @@ jest.mock('../../config/db.js', () => ({ prisma: {
   stripeWebhookReceipt: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
   subscriptionEvent: { create: jest.fn() },
   subscriptionTier: { findFirst: jest.fn() },
-  systemUser: { findUnique: jest.fn(), update: jest.fn() },
+  systemUser: { findUnique: jest.fn(), update: jest.fn(), updateMany: jest.fn() },
+  message: { create: jest.fn() },
 } }));
 const { prisma } = require('../../config/db.js');
 const { handleStripeWebhook } = require('./webhook.js');
@@ -58,6 +59,67 @@ test('an unpaid Checkout does not grant access', async () => {
   event.data.object.payment_status = 'unpaid';
   await handleStripeWebhook({ headers: { 'stripe-signature': 'test' }, body: 'signed' }, res());
   expect(prisma.systemUser.update).not.toHaveBeenCalled();
+});
+
+describe('renewal collection', () => {
+  const invoice = { id: 'in_due', attempted: true, status: 'open', billing_reason: 'subscription_cycle',
+    created: 1800000000, parent: { subscription_details: { subscription: 'sub_year' } } };
+  const sub = { id: 'sub_year', customer: 'cus_year', status: 'past_due', latest_invoice: invoice };
+  const deliver = async (type, object) => {
+    mockStripe.webhooks.constructEvent.mockReturnValue({ id: `evt_${type}`, type, livemode: false, data: { object } });
+    const response = res();
+    await handleStripeWebhook({ headers: { 'stripe-signature': 'test' }, body: 'signed' }, response);
+    expect(response.json).toHaveBeenCalledWith({ received: true });
+  };
+  let owner;
+  beforeEach(() => {
+    owner = { id: 'u', stripeSubscriptionId: sub.id, stripeCustomerId: sub.customer, accountStatus: 'active',
+      email: 'owner@example.org', emailVerified: true, subscriptionTier: 'family', subscriptionSeatLimit: 7 };
+    prisma.systemUser.findUnique.mockImplementation(async () => ({ ...owner }));
+    prisma.systemUser.updateMany.mockImplementation(async ({ data }) => {
+      Object.assign(owner, data);
+      return { count: 1 };
+    });
+    mockStripe.subscriptions.retrieve.mockResolvedValue(sub);
+  });
+
+  test.each([true, false])('one deadline and email across retries; invoice arrives first: %s', async first => {
+    const fail = () => deliver('invoice.payment_failed', invoice);
+    const update = () => deliver('customer.subscription.updated', sub);
+    await (first ? fail() : update());
+    await (first ? update() : fail());
+    await fail();
+    expect(owner).toMatchObject({ accessExpiresAt: new Date((invoice.created + 72 * 3600) * 1000),
+      stripeSubscriptionId: sub.id, subscriptionSeatLimit: 7, failedRenewalInvoiceId: invoice.id });
+    expect(prisma.message.create).toHaveBeenCalledTimes(1);
+    expect(prisma.message.create.mock.calls[0][0].data).toMatchObject({
+      recipient: owner.email, message: expect.stringContaining('/plans'), status: 'PENDING',
+    });
+    expect(prisma.subscriptionEvent.create).toHaveBeenCalledTimes(1);
+    mockStripe.subscriptions.retrieve.mockResolvedValue({ ...sub, status: 'active', current_period_end: 1900000000 });
+    await deliver('invoice.payment_succeeded', { ...invoice, status: 'paid' });
+    expect(prisma.systemUser.update.mock.calls[0][0].data).toMatchObject({
+      failedRenewalInvoiceId: null, accessExpiresAt: new Date(1900000000000),
+    });
+  });
+
+  test('late, unrelated and initial failures do not affect access', async () => {
+    await deliver('invoice.payment_failed', { ...invoice, billing_reason: 'subscription_create' });
+    await deliver('invoice.payment_failed', { ...invoice, id: 'in_old' });
+    mockStripe.subscriptions.retrieve.mockResolvedValue({ ...sub, status: 'active' });
+    await deliver('invoice.payment_failed', invoice);
+    expect(prisma.systemUser.updateMany).not.toHaveBeenCalled();
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
+
+  test('unpaid ends grace without sending the same notice twice', async () => {
+    owner.failedRenewalInvoiceId = invoice.id;
+    owner.accessExpiresAt = new Date(Date.now() + 60000);
+    mockStripe.subscriptions.retrieve.mockResolvedValue({ ...sub, status: 'unpaid' });
+    await deliver('customer.subscription.updated', sub);
+    expect(owner.accessExpiresAt.getTime()).toBeLessThanOrEqual(Date.now());
+    expect(prisma.message.create).not.toHaveBeenCalled();
+  });
 });
 
 test('a transient renewal failure releases the Stripe event for retry', async () => {

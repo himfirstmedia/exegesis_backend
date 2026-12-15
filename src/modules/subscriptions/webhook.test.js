@@ -136,7 +136,7 @@ describe("Stripe webhook idempotency", () => {
 
     expect(res.statusCode).toBe(200);
     expect(prisma.systemUser.update).toHaveBeenCalledWith(expect.objectContaining({
-      data: { subscriptionTier: "free", stripeSubscriptionId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 },
+      data: { subscriptionTier: "free", stripeSubscriptionId: null, failedRenewalInvoiceId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 },
     }));
     expect(prisma.subscriptionEvent.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ eventType: "cancelled", stripeEventId: "evt_123" }),

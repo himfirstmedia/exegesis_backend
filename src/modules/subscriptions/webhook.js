@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { delinquent, recordRenewalFailure } from './renewalFailure.js';
 import { stripeMode, stripeValue } from './stripeEnvironment.js';
 import { prisma } from "../../config/db.js";
 import { basePriceKey, billingPlanItem, isRetiredSowerTier, matchesStudyPrice, STUDY_PLANS, STUDY_TIER_ORDER, studyPlan, studySeatLimit, studyTierId } from './planPolicy.js';
@@ -10,6 +11,7 @@ export const STRIPE_SUBSCRIPTION_EVENTS = [
   "customer.subscription.updated",
   "customer.subscription.deleted",
   "invoice.payment_succeeded",
+  "invoice.payment_failed",
 ];
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -276,6 +278,7 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
             subscriptionTier: newTierId,
             stripeCustomerId: customerId,
             stripeSubscriptionId: newSubscriptionId,
+            failedRenewalInvoiceId: null,
             accessExpiresAt: periodEnd,
             ...(studyPlan(tier) && { subscriptionSeatLimit: studySeatLimit(tier, paidSubscription) }),
             ...(legacySowerSlot !== user.legacySowerSlot && {
@@ -331,12 +334,13 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
         }
         if ((user.stripeSubscriptionId && user.stripeSubscriptionId !== subId) ||
             (data.metadata?.userId && data.metadata.userId !== user.id)) break;
-        const current = await stripe.subscriptions.retrieve(subId);
+        const current = await stripe.subscriptions.retrieve(subId, { expand: ['latest_invoice'] });
+        if (delinquent(current.status) && await recordRenewalFailure(db, user, current, event)) break;
         if (!["active", "trialing"].includes(current.status)) {
           if (studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && user.stripeSubscriptionId === subId) {
             await db.systemUser.updateMany({
               where: { id: user.id, stripeSubscriptionId: subId, accountStatus: { not: "deleted" } },
-              data: { accessExpiresAt: new Date() },
+              data: { accessExpiresAt: new Date(), failedRenewalInvoiceId: null },
             });
           }
           break;
@@ -376,6 +380,7 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
           data: {
             subscriptionTier: newTierId,
             stripeSubscriptionId: subId,
+            failedRenewalInvoiceId: null,
             ...(periodEnd && { accessExpiresAt: periodEnd }),
             ...(isStudy || studyPlan(base) ? { subscriptionSeatLimit: studySeatLimit(base, current) } : {}),
             ...(legacySowerSlot !== user.legacySowerSlot && {
@@ -393,6 +398,15 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
         console.log(
           `[StripeWebhook] ${eventType}: user ${user.id} → ${newTierId}`,
         );
+        break;
+      }
+
+      case "invoice.payment_failed": {
+        if (!subscriptionId || data.billing_reason !== 'subscription_cycle') break;
+        const user = await db.systemUser.findUnique({ where: { stripeSubscriptionId: subscriptionId } });
+        if (!user || user.accountStatus !== 'active') break;
+        const current = await stripe.subscriptions.retrieve(subscriptionId, { expand: ['latest_invoice'] });
+        await recordRenewalFailure(db, user, current, event);
         break;
       }
 
@@ -427,6 +441,7 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
           where: { id: user.id, AND: { stripeSubscriptionId: user.stripeSubscriptionId }, accountStatus: { not: "deleted" } },
           data: {
             stripeSubscriptionId: subscriptionId,
+            failedRenewalInvoiceId: null,
             accessExpiresAt: periodEnd,
             ...(studyPlan(base) && { subscriptionSeatLimit: studySeatLimit(base, sub) }),
           },
@@ -453,6 +468,7 @@ export async function applyStripeSubscriptionEvent(event, { reconcile = false } 
             data: {
               subscriptionTier: "free",
               stripeSubscriptionId: null,
+              failedRenewalInvoiceId: null,
               accessExpiresAt: null,
               ...(studyPlan(user.subscriptionTier.replace(/_monthly$/, '')) && { subscriptionSeatLimit: 0 }),
             },

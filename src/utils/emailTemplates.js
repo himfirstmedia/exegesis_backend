@@ -221,6 +221,21 @@ export const emailTemplates = {
   // Plan invitations are transactional and intentionally English-only for now:
   // adding strings to `emailCopy` would change the published email-pack
   // revision and make every other transactional email fall back to English.
+  renewalFailed: ({ deadline, sandbox }) => {
+    const subject = `${sandbox ? "[Sandbox] " : ""}Your Exegesis renewal payment failed`;
+    const access = deadline > new Date()
+      ? `Plan access continues until ${deadline.toUTCString()} unless the subscription ends sooner.`
+      : "Plan access is paused until payment is confirmed.";
+    const url = `${FRONTEND_APP_URL}/plans`;
+    return {
+      subject,
+      html: layout(text => text, "en", subject, access,
+        paragraph(sandbox ? "This is a test subscription. No real payment was taken." : "We couldn’t collect your renewal payment.") +
+        paragraph(access) + paragraph("Open Manage billing to review the invoice and update your payment method.") +
+        button("Review your plan", url)),
+    };
+  },
+
   planInvitation: async ({ ownerName, planName, inviteUrl, expiresAt }) => {
     const copy = {
       subject: "{{ownerName}} invited you to the {{planName}} plan on Exegesis",

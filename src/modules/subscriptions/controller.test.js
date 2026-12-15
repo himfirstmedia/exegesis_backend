@@ -418,6 +418,19 @@ describe("getSubscriptionStatus — single-response guarantee", () => {
 
 describe('Stripe cancellation status consistency', () => {
   const paidUser = () => ({ subscriptionTier: 'individual_monthly', stripeCustomerId: 'cus_test', stripeSubscriptionId: 'sub_test', accessExpiresAt: new Date('2030-01-01'), accountStatus: 'active', subscriptionSeatLimit: 1 });
+  test('refresh preserves the failed renewal deadline and billing link after grace expires', async () => {
+    const prisma = getPrisma();
+    const owner = { ...paidUser(), id: 'u', failedRenewalInvoiceId: 'in_1', accessExpiresAt: new Date(1000) };
+    prisma.systemUser.findUnique.mockResolvedValue(owner);
+    prisma.$transaction = async callback => callback(prisma);
+    stripeInstance.subscriptions.retrieve.mockResolvedValue({ id: 'sub_test', status: 'past_due', customer: 'cus_test',
+      latest_invoice: { id: 'in_1', attempted: true, status: 'open', created: 100, billing_reason: 'subscription_cycle' } });
+    const res = makeRes();
+    await getSubscriptionStatus({ user: { id: 'u' } }, res);
+    expect(res.body.returnData).toMatchObject({ stripeSubscriptionId: 'sub_test', accessExpiresAt: new Date(1000).toISOString(),
+      renewalGraceUntil: new Date(1000).toISOString() });
+    expect(prisma.systemUser.update).not.toHaveBeenCalled();
+  });
   test('immediate Stripe cancellation clears database and response access', async () => {
     const prisma = getPrisma();
     prisma.systemUser.findUnique.mockResolvedValue(paidUser());
@@ -427,7 +440,7 @@ describe('Stripe cancellation status consistency', () => {
     stripeInstance.subscriptions.list.mockResolvedValue({ data: [] });
     const res = makeRes();
     await getSubscriptionStatus({ user: { id: 'u' } }, res);
-    expect(prisma.systemUser.update).toHaveBeenCalledWith({ where: { id: 'u' }, data: { subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 } });
+    expect(prisma.systemUser.update).toHaveBeenCalledWith({ where: expect.objectContaining({ id: 'u', stripeSubscriptionId: 'sub_test' }), data: { subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null, subscriptionSeatLimit: 0 } });
     expect(res.body.returnData).toMatchObject({ subscriptionTier: 'free', stripeSubscriptionId: null, accessExpiresAt: null });
     expect(res.json).toHaveBeenCalledTimes(1);
   });

@@ -1,4 +1,5 @@
 import Stripe from "stripe";
+import { delinquent, recordRenewalFailure } from './renewalFailure.js';
 import { prisma } from "../../config/db.js";
 import { isOriginAllowed } from "../../config/corsOrigins.js";
 import { formatApiResponse } from "../../utils/helpers.js";
@@ -360,6 +361,7 @@ export const createCheckoutSession = async (req, res) => {
               subscriptionTier: studyTierId(tier, billingInterval),
               stripeCustomerId: customerId,
               stripeSubscriptionId: currentSubscription.id,
+              failedRenewalInvoiceId: null,
               accessExpiresAt: periodEnd,
               ...(plan && { subscriptionSeatLimit: studySeatLimit(tier, currentSubscription) }),
             },
@@ -823,6 +825,7 @@ export const getSubscriptionStatus = async (req, res) => {
         accessExpiresAt: true,
         stripeCustomerId: true,
         stripeSubscriptionId: true,
+        failedRenewalInvoiceId: true,
         legacySowerSlot: true,
         accountStatus: true,
         subscriptionSeatLimit: true,
@@ -854,6 +857,7 @@ export const getSubscriptionStatus = async (req, res) => {
           }),
         ]);
         if (entitlement) {
+          if (user.failedRenewalInvoiceId) entitlement.failedRenewalInvoiceId = null;
           await prisma.systemUser.update({ where: { id: req.user.id }, data: entitlement });
           user = { ...user, ...entitlement };
           recovered = true;
@@ -873,7 +877,7 @@ export const getSubscriptionStatus = async (req, res) => {
     // status after checkout, renewal, cancellation, or a portal change.
     if (!recovered && user.accountStatus !== "deleted" && user.stripeSubscriptionId && user.subscriptionTier !== "free") {
       try {
-        const subscription = await stripe.subscriptions.retrieve(user.stripeSubscriptionId).catch(error => {
+        const subscription = await stripe.subscriptions.retrieve(user.stripeSubscriptionId, { expand: ['latest_invoice'] }).catch(error => {
           if (error.code !== "resource_missing") throw error;
           return null;
         });
@@ -886,12 +890,29 @@ export const getSubscriptionStatus = async (req, res) => {
           const periodEnd = getSubscriptionPeriodEnd(subscription);
           if (isRetiredSowerTier(tier)) {
             changes = { subscriptionTier: "free", accessExpiresAt: null, subscriptionSeatLimit: 0 };
-          } else if (tier && periodEnd && (tier !== user.subscriptionTier || periodEnd.getTime() !== Number(user.accessExpiresAt))) {
+          } else if (tier && periodEnd && (user.failedRenewalInvoiceId || tier !== user.subscriptionTier || periodEnd.getTime() !== Number(user.accessExpiresAt))) {
             changes = { subscriptionTier: tier, accessExpiresAt: periodEnd };
           }
           if (tier && studyPlan(BASE_TIER(tier))) {
             const seatLimit = studySeatLimit(BASE_TIER(tier), subscription);
             if (seatLimit !== user.subscriptionSeatLimit) changes = { ...changes, subscriptionSeatLimit: seatLimit };
+          }
+        } else if (subscription && delinquent(subscription.status) && belongsToUser(subscription, req.user.id) &&
+                   customer === user.stripeCustomerId) {
+          const failure = await prisma.$transaction(async db => {
+            const owner = await db.systemUser.findUnique({ where: { id: req.user.id }, select: {
+              id: true, email: true, emailVerified: true, stripeSubscriptionId: true, stripeCustomerId: true,
+              failedRenewalInvoiceId: true, accessExpiresAt: true, subscriptionTier: true, accountStatus: true,
+            } });
+            if (owner?.stripeSubscriptionId !== subscription.id ||
+                Number(owner.accessExpiresAt) !== Number(user.accessExpiresAt)) {
+              throw new Error('Subscription changed while checking renewal');
+            }
+            return recordRenewalFailure(db, owner, subscription);
+          });
+          if (failure) user = { ...user, ...failure };
+          else if (user.accessExpiresAt == null || user.accessExpiresAt > new Date()) {
+            changes = { accessExpiresAt: new Date() };
           }
         } else {
           // A renewal can have a new subscription ID even when its webhook was missed.
@@ -903,8 +924,15 @@ export const getSubscriptionStatus = async (req, res) => {
             ...(studyPlan(BASE_TIER(user.subscriptionTier)) && { subscriptionSeatLimit: 0 }),
           };
         }
+        if (user.failedRenewalInvoiceId && !delinquent(subscription?.status) && changes) {
+          changes.failedRenewalInvoiceId = null;
+        }
         if (changes) {
-          await prisma.systemUser.update({ where: { id: req.user.id }, data: changes });
+          await prisma.systemUser.update({
+            where: { id: req.user.id, stripeSubscriptionId: user.stripeSubscriptionId,
+              failedRenewalInvoiceId: user.failedRenewalInvoiceId ?? null, accessExpiresAt: user.accessExpiresAt },
+            data: changes,
+          });
           user = { ...user, ...changes };
         }
       } catch (stripeErr) {
@@ -927,11 +955,13 @@ export const getSubscriptionStatus = async (req, res) => {
     const ownAccessExpired = user.accessExpiresAt != null && new Date(user.accessExpiresAt) <= new Date();
     const membership = user.accountStatus === 'active' && (user.subscriptionTier === 'free' || ownAccessExpired)
       ? await getSeatEntitlement(req.user.id) : null;
+    const { failedRenewalInvoiceId, ...status } = user;
     return res.json(
       formatApiResponse({
         status: 200,
         message: "Subscription status retrieved",
-        data: { ...user, ...membership, userId: req.user.id, tierMeta, isPlanMember: !!membership },
+        data: { ...status, ...membership, userId: req.user.id, tierMeta, isPlanMember: !!membership,
+          renewalGraceUntil: failedRenewalInvoiceId ? user.accessExpiresAt : null },
       }),
     );
   } catch (error) {
