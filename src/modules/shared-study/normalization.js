@@ -81,6 +81,10 @@ export const strongsAliases = value => {
 // Keep case, leading-zero and suffix handling consistent for both storage
 // paths. The database identifier constraint uses this canonical shape.
 const STRONGS_ID_PATTERN = /^[HG][1-9][0-9]*[A-Z]?$/;
+export const canonicalStrongsId = value => {
+  const key = typeof value === 'string' ? strongsKey(value) : '';
+  return STRONGS_ID_PATTERN.test(key) ? key : null;
+};
 export const strongsIdTokens = value =>
   [...new Set((String(value || '').match(/\b[HG]\d+[a-z]?\b/gi) || []).map(strongsKey))];
 export const parseStrongsIds = value =>

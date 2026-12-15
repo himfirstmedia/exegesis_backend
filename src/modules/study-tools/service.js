@@ -3,8 +3,30 @@ import { prisma } from '../../config/db.js';
 import { serializeBigInt } from '../../utils/helpers.js';
 import { changedFields, planRowPatch } from '../../utils/rowPatch.js';
 import { translateStudyTools } from './translation.js';
+import { canonicalStrongsId, strongsAliases } from '../shared-study/normalization.js';
 
 const TOOL_TYPES = ['COMMAND', 'PROMISE', 'WARNING', 'REPEATED_WORD', 'TRANSITION', 'CONTRAST'];
+
+async function resolveWordIds(words) {
+  const ids = [...new Set(words.map(word => word?.strongsId))];
+  if (ids.some(id => !canonicalStrongsId(id))) {
+    return { error: 'Each study tool word requires a valid Strong’s ID' };
+  }
+  // Keep an exact stored key when supplied; otherwise try its dictionary aliases.
+  const aliases = new Map(ids.map(id => [id, [id.trim().toUpperCase(), ...strongsAliases(id)]]));
+  const dictionary = ids.length ? await prisma.strongsDictionary.findMany({
+    where: { strongsId: { in: [...new Set([...aliases.values()].flat())] } },
+    select: { strongsId: true },
+  }) : [];
+  const keys = new Set(dictionary.map(row => row.strongsId));
+  const dictionaryIds = new Map();
+  for (const [id, candidates] of aliases) {
+    const key = candidates.find(candidate => keys.has(candidate));
+    if (!key) return { error: `Strong’s dictionary entry not found: ${canonicalStrongsId(id)}` };
+    dictionaryIds.set(id, key);
+  }
+  return { dictionaryIds };
+}
 
 export const getChapterTools = async (body) => {
   const { bookName, chapter, lang = 'en' } = body || {};
@@ -59,55 +81,51 @@ export const upsertChapterTools = async (userId, body) => {
     return { status: 400, message: 'bookName, chapter, and items array are required' };
   }
 
-  // Delete existing tools for this chapter (cascades to study_tool_words)
-  await prisma.chapterStudyTool.deleteMany({
-    where: { bookName, chapter: BigInt(chapter) },
-  });
-
-  // Create new tools
-  const created = [];
-  for (let i = 0; i < items.length; i++) {
-    const item = items[i];
-    if (!item.toolType || !item.label || !item.verseRefs) continue;
-    if (!TOOL_TYPES.includes(item.toolType)) continue;
-
-    const tool = await prisma.chapterStudyTool.create({
-      data: {
-        bookName,
-        chapter: BigInt(chapter),
-        toolType: item.toolType,
-        label: item.label,
-        description: item.description || null,
-        verseRefs: item.verseRefs,
-        strongsIds: item.strongsIds || null,
-        order: item.order ?? i,
-        studyToolWords: item.studyToolWords?.length
-          ? {
-              create: item.studyToolWords.map((w, idx) => ({
-                strongsId: w.strongsId,
-                bookName: w.bookName || bookName,
-                chapter: BigInt(w.chapter || chapter),
-                verse: BigInt(w.verse || 1),
-                surfaceText: w.surfaceText || '',
-                originalWord: w.originalWord || null,
-                transliteration: w.transliteration || null,
-                adminExplanation: w.adminExplanation || null,
-                wordOrder: w.wordOrder ?? idx,
-              })),
-            }
-          : undefined,
-      },
-      include: {
-        studyToolWords: true,
-      },
-    });
-    created.push(serializeBigInt(tool));
+  const validItems = items.map((item, index) => ({ item, index })).filter(({ item }) =>
+    TOOL_TYPES.includes(item?.toolType) && item.label && item.verseRefs);
+  if (validItems.some(({ item }) => item.studyToolWords != null && !Array.isArray(item.studyToolWords))) {
+    return { status: 400, message: 'studyToolWords must be an array' };
   }
+  const { dictionaryIds, error } = await resolveWordIds(validItems.flatMap(({ item }) => item.studyToolWords ?? []));
+  if (error) return { status: 400, message: error };
+
+  const writes = validItems.map(({ item, index }) => prisma.chapterStudyTool.create({
+    data: {
+      bookName,
+      chapter: BigInt(chapter),
+      toolType: item.toolType,
+      label: item.label,
+      description: item.description || null,
+      verseRefs: item.verseRefs,
+      strongsIds: item.strongsIds || null,
+      order: item.order ?? index,
+      studyToolWords: item.studyToolWords?.length
+        ? {
+            create: item.studyToolWords.map((w, idx) => ({
+              strongsId: dictionaryIds.get(w.strongsId),
+              bookName: w.bookName || bookName,
+              chapter: BigInt(w.chapter || chapter),
+              verse: BigInt(w.verse || 1),
+              surfaceText: w.surfaceText || '',
+              originalWord: w.originalWord || null,
+              transliteration: w.transliteration || null,
+              adminExplanation: w.adminExplanation || null,
+              wordOrder: w.wordOrder ?? idx,
+            })),
+          }
+        : undefined,
+    },
+    include: { studyToolWords: true },
+  }));
+  const [, ...created] = await prisma.$transaction([
+    prisma.chapterStudyTool.deleteMany({ where: { bookName, chapter: BigInt(chapter) } }),
+    ...writes,
+  ], { isolationLevel: 'Serializable' });
 
   return {
     status: 200,
     message: `Saved ${created.length} study tools`,
-    data: created,
+    data: created.map(tool => serializeBigInt(tool)),
   };
 };
 
@@ -231,6 +249,11 @@ export const createSingleTool = async (userId, body) => {
   if (!TOOL_TYPES.includes(toolType)) {
     return { status: 400, message: `Invalid toolType. Must be one of: ${TOOL_TYPES.join(', ')}` };
   }
+  if (studyToolWords != null && !Array.isArray(studyToolWords)) {
+    return { status: 400, message: 'studyToolWords must be an array' };
+  }
+  const { dictionaryIds, error } = await resolveWordIds(studyToolWords ?? []);
+  if (error) return { status: 400, message: error };
 
   const tool = await prisma.chapterStudyTool.create({
     data: {
@@ -245,7 +268,7 @@ export const createSingleTool = async (userId, body) => {
       studyToolWords: studyToolWords?.length
         ? {
             create: studyToolWords.map((w, idx) => ({
-              strongsId: w.strongsId,
+              strongsId: dictionaryIds.get(w.strongsId),
               bookName: bookName,
               chapter: BigInt(chapter),
               verse: BigInt(w.verse || 1),
@@ -301,8 +324,10 @@ export const updateSingleTool = async (userId, body) => {
   });
   if (studyToolWords !== undefined) {
     if (!Array.isArray(studyToolWords)) return { status: 400, message: 'studyToolWords must be an array' };
+    const { dictionaryIds, error } = await resolveWordIds(studyToolWords);
+    if (error) return { status: 400, message: error };
     const words = studyToolWords.map((word, index) => ({
-      strongsId: word.strongsId,
+      strongsId: dictionaryIds.get(word.strongsId),
       bookName: bookName || existing.bookName,
       chapter: BigInt(word.chapter || chapter || existing.chapter),
       verse: BigInt(word.verse || 1),

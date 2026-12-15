@@ -1,6 +1,7 @@
 import { prisma } from '../../config/db.js';
 import { normalizeLanguage, translateMany } from '../../utils/translator.js';
 import { splitSurfaceText } from './surfaceText.js';
+import { parseStrongsIds, strongsAliases } from '../shared-study/normalization.js';
 
 export function parseStudiedWords(value) {
   try {
@@ -27,7 +28,7 @@ export async function localizeStudiedWordGroups(groups, requestedLanguage) {
 
   const rows = words.flatMap(group => group.map(word => ({
     word,
-    id: typeof word.strongsId === 'string' ? word.strongsId.toUpperCase().match(/^[HG]\d+/)?.[0] : null,
+    id: parseStrongsIds(word.strongsId)[0],
     ...splitSurfaceText(word.surfaceText),
   }))).filter(row => row.gloss && /\p{Script=Latin}/u.test(row.gloss));
   const ids = [...new Set(rows.map(({ id }) => id).filter(Boolean))];
@@ -37,12 +38,13 @@ export async function localizeStudiedWordGroups(groups, requestedLanguage) {
   const budget = Number.isFinite(configuredBudget) && configuredBudget > 0 ? configuredBudget : 6000;
   const translate = async () => {
     const dictionary = ids.length ? await prisma.strongsDictionary.findMany({
-      where: { strongsId: { in: ids } },
+      where: { strongsId: { in: [...new Set(ids.flatMap(strongsAliases))] } },
       select: { strongsId: true, shortDefinition: true },
     }).catch(() => []) : [];
     const definitions = new Map(dictionary.map(entry => [entry.strongsId, entry.shortDefinition]));
     const inputs = rows.map(({ id, gloss }) => {
-      const context = definitions.get(id)?.slice(0, 160);
+      const dictionaryId = id && strongsAliases(id).find(alias => definitions.has(alias));
+      const context = definitions.get(dictionaryId)?.slice(0, 160);
       const meaning = contextualGloss(gloss, id);
       return context ? `Bible word (${context}): [${meaning}]` : `Bible word: [${meaning}]`;
     });

@@ -1,7 +1,14 @@
 import { z } from 'zod/v4';
 import { CANONICAL_BOOK_ORDER } from '../../constants/bible-books.js';
+import { canonicalStrongsId } from '../shared-study/normalization.js';
 
-const strongsId = z.string().trim().toUpperCase().regex(/^[GH]\d{1,5}$/, 'Use a Strong’s ID such as H7225 or G3056');
+export const strongsIdSchema = z.string().transform((value, ctx) => {
+  const id = canonicalStrongsId(value);
+  if (id) return id;
+  ctx.addIssue({ code: 'custom', message: 'Use a Strong’s ID such as H7225, H3045A or G3056' });
+  return z.NEVER;
+});
+const strongsId = strongsIdSchema;
 const editorialText = z.string().max(30000).nullable().optional();
 
 const lang = z.string().optional();
@@ -106,5 +113,5 @@ export const adminDeleteVerseWordStudySchema = z.object({
 });
 
 export const adminSyncVerseReferencesSchema = z.object({
-  strongsId: z.string().min(1, 'strongsId is required'),
+  strongsId,
 });

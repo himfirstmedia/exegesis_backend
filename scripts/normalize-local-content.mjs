@@ -2,7 +2,7 @@ import 'dotenv/config';
 import fs from 'node:fs';
 import { PrismaClient } from '@prisma/client';
 import { CANONICAL_BOOK_ORDER } from '../src/constants/bible-books.js';
-import { COLLECTIONS, SCALARS, jsonSafe, sourceHash, normalizeSource, mergeStudy } from '../src/modules/shared-study/normalization.js';
+import { SCALARS, jsonSafe, sourceHash, normalizeSource, mergeStudy, strongsAliases, strongsKey } from '../src/modules/shared-study/normalization.js';
 
 const url = new URL(process.env.DATABASE_URL);
 if (!['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) || url.pathname !== '/exegesis') throw new Error('This backfill only supports the local exegesis database');
@@ -29,7 +29,12 @@ async function run(tx) {
   const sources = [...explanations.map(row => ({ type: 'explanation', row })), ...verses.map(row => ({ type: 'verse', row })), ...devotions.map(row => ({ type: 'devotion', row }))];
   const existingReceipts = await tx.studyMigrationSource.findMany();
   const receipts = new Map(existingReceipts.map(receipt => [`${receipt.sourceType}:${receipt.sourceId}`, receipt]));
-  const knownIds = new Set((await tx.strongsDictionary.findMany({ select: { strongsId: true } })).map(row => row.strongsId));
+  const dictionaryIds = new Map();
+  const dictionary = await tx.strongsDictionary.findMany({ select: { strongsId: true }, orderBy: { strongsId: 'asc' } });
+  for (const { strongsId } of dictionary) {
+    const key = strongsKey(strongsId);
+    if (!dictionaryIds.has(key) || strongsId === strongsAliases(key)[0]) dictionaryIds.set(key, strongsId);
+  }
   const groups = new Map();
   for (const source of sources) {
     const original = jsonSafe(source.row); delete original.sharedStudyId;
@@ -38,7 +43,7 @@ async function run(tx) {
     if (previous && previous.sourceHash !== hash) throw new Error(`Source changed since backfill: ${source.type}:${source.row.id}. Review before rerunning.`);
     const normalized = normalizeSource(source.type, source.row);
     source.normalized = normalized; source.original = original; source.hash = hash;
-    const missingIds = normalized.payload?.study.words.flatMap(word => word.strongsIds).filter(id => !knownIds.has(id)) || [];
+    const missingIds = normalized.payload?.study.words.flatMap(word => word.strongsIds).filter(id => !dictionaryIds.has(id)) || [];
     report.unresolvedDictionaryIds.push(...missingIds);
     if (normalized.status === 'LINKED') {
       const group = groups.get(normalized.key);
@@ -72,7 +77,14 @@ async function run(tx) {
       for (const [field, table] of [['takeaways', 'studyTakeaway'], ['practicalApplications', 'studyPracticalApplication'], ['themes', 'studyTheme']]) {
         if (group.study[field].length) await tx[table].createMany({ data: group.study[field].map((text, sortOrder) => ({ studyId: study.id, text, sortOrder })) });
       }
-      for (const word of group.study.words) for (const id of word.strongsIds) await tx.strongsIdentifier.upsert({ where: { id }, update: {}, create: { id, dictionaryId: knownIds.has(id) ? id : null } });
+      const identifiers = new Set(group.study.words.flatMap(word => word.strongsIds));
+      for (const id of identifiers) {
+        const dictionaryId = dictionaryIds.get(id);
+        const saved = await tx.strongsIdentifier.upsert({ where: { id }, update: {}, create: { id, dictionaryId } });
+        if (dictionaryId && !saved.dictionaryId) {
+          await tx.strongsIdentifier.update({ where: { id }, data: { dictionaryId } });
+        }
+      }
       for (const [sortOrder, word] of group.study.words.entries()) await tx.studyWord.create({ data: { studyId: study.id, surfaceText: word.surfaceText, contextualMeaning: word.contextualMeaning, sortOrder,
         strongLinks: { create: word.strongsIds.map(strongsId => ({ strongsId })) },
       } });

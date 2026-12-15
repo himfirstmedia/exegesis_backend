@@ -55,10 +55,12 @@ it('rejects arbitrary source uploads, unknown kinds/languages, and invalid refer
     { kind: 'book-headings', language: 'fr' },
     { kind: 'strongs-entry', language: 'fr' },
     { kind: 'strongs-entry', language: 'fr', params: { strongsId: 'word' } },
+    { kind: 'strongs-entry', language: 'fr', params: { strongsId: 'H589/H000' } },
+    { kind: 'strongs-entry', language: 'fr', params: { strongsId: 'H000A' } },
     { kind: 'daily-verse', language: 'fr', params: { strongsId: 'G3056' } },
   ]) expect(readerRequestSchema.safeParse(body).success).toBe(false);
 
-  expect(readerRequestSchema.safeParse({ kind: 'strongs-entry', language: 'fr', params: { strongsId: 'G3056' } }).success).toBe(true);
+  expect(readerRequestSchema.parse({ kind: 'strongs-entry', language: 'fr', params: { strongsId: 'h0905a' } }).params.strongsId).toBe('H905A');
   expect(readerRequestSchema.safeParse({ kind: 'book-headings', language: 'fr', params: { bookName: 'Psalms' } }).success).toBe(true);
 });
 

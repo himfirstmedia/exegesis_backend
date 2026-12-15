@@ -8,8 +8,8 @@ jest.mock('../../config/db.js', () => ({ prisma: {
 jest.mock('./translation.js', () => ({ translateStrongsData: jest.fn(async data => data), translateBibleTopics: jest.fn(async data => data) }));
 jest.mock('./searchTranslation.js', () => ({ translateSearchPage: jest.fn(async data => data) }));
 import { prisma } from '../../config/db.js';
-import { adminUpdateEntry, adminDeleteEntry, upsertVerseWordStudy, deleteVerseWordStudy, getBookWords, getStrongsEntry, getVerseUniqueWords, searchStrongs } from './service.js';
-import { adminUpdateEntrySchema, adminUpsertVerseWordStudySchema } from './validation.js';
+import { adminUpdateEntry, adminDeleteEntry, adminSyncVerseReferences, upsertVerseWordStudy, deleteVerseWordStudy, getBookWords, getStrongsEntry, getVerseUniqueWords, searchStrongs } from './service.js';
+import { adminUpdateEntrySchema, adminUpsertVerseWordStudySchema, adminSyncVerseReferencesSchema } from './validation.js';
 import router from './route.js';
 import { authenticate, requireAdmin } from '../../middlewares/auth.middleware.js';
 
@@ -27,6 +27,27 @@ it('creates a complete Hebrew entry with normalized ID and preserves grammar/pro
   expect(response.data).toMatchObject({ strongsId: 'H0430', language: 'hebrew', pronunciation: 'el-o-heem', gender: 'masculine' });
 });
 
+it('pads new suffix entries and saves against existing canonical dictionary keys', async () => {
+  prisma.strongsDictionary.create.mockImplementation(async ({ data }) => data);
+  expect((await adminUpdateEntry('h905a', { shortDefinition: 'alone' })).data.strongsId).toBe('H0905A');
+  prisma.strongsDictionary.findUnique.mockImplementation(async ({ where }) =>
+    where.strongsId === 'H905A' ? { strongsId: 'H905A' } : null);
+  await adminUpdateEntry('H0905A', { adminExplanation: 'new note' });
+  expect(prisma.strongsDictionary.update).toHaveBeenCalledWith({
+    where: { strongsId: 'H905A' }, data: { adminExplanation: 'new note', language: 'hebrew' },
+  });
+});
+
+it('syncs verse references on the existing dictionary key', async () => {
+  prisma.strongsDictionary.findUnique.mockResolvedValue({ strongsId: 'G0026' });
+  expect((await adminSyncVerseReferences('G26')).status).toBe(200);
+  expect(prisma.strongsDictionary.update).toHaveBeenCalledWith({
+    where: { strongsId: 'G0026' }, data: { verseReferences: null },
+  });
+  prisma.strongsDictionary.findUnique.mockResolvedValue(null);
+  expect((await adminSyncVerseReferences('H905A')).status).toBe(404);
+});
+
 it('rejects empty definitions and incorrect language rather than publishing a placeholder', async () => {
   expect((await adminUpdateEntry('G26', {})).status).toBe(400);
   expect((await adminUpdateEntry('G26', { shortDefinition: 'love', language: 'hebrew' })).status).toBe(400);
@@ -40,10 +61,10 @@ it('updates only supplied dictionary fields', async () => {
 });
 
 it('keeps attached dictionary entries and allows deletion only for unused entries', async () => {
-  prisma.strongsDictionary.findUnique.mockResolvedValue({ _count: { verseWords: 1 } });
+  prisma.strongsDictionary.findUnique.mockResolvedValue({ strongsId: 'G0026', _count: { verseWords: 1 } });
   expect((await adminDeleteEntry('G26')).status).toBe(409);
   expect(prisma.strongsDictionary.delete).not.toHaveBeenCalled();
-  prisma.strongsDictionary.findUnique.mockResolvedValue({ _count: { verseWords: 0 } });
+  prisma.strongsDictionary.findUnique.mockResolvedValue({ strongsId: 'G0026', _count: { verseWords: 0 } });
   expect((await adminDeleteEntry('G26')).status).toBe(200);
   expect(prisma.strongsDictionary.delete).toHaveBeenCalledWith({ where: { strongsId: 'G0026' } });
 });
@@ -118,11 +139,23 @@ it('loads current detail attachments and includes editorial-only words in Study 
   expect((await getStrongsEntry('G26', 'en')).data.verseReferences[0].adminExplanation).toBe('first');
   prisma.verseWordStudy.findMany.mockResolvedValue([{ strongsId: 'G0026', bookName: 'John', chapter: 3, verse: 16, translation: 'BSB', adminExplanation: 'edited' }]);
   expect((await getStrongsEntry('G26', 'en')).data.verseReferences[0].adminExplanation).toBe('edited');
+  prisma.verseWordStudy.findMany.mockResolvedValue([]);
+  prisma.verseResource.findMany.mockResolvedValue([{
+    bookName: 'John', chapter: 3, verseStart: 16, wordStudies: [{ strongsId: 'G26', word: 'love', meaning: 'love here' }],
+  }]);
   expect((await getVerseUniqueWords('John', 3, 16, 'Berean', 0, 50, 'en')).data.data[0].strongsId).toBe('G0026');
+  expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    where: { strongsId: { in: ['G0026', 'G26'] } },
+  }));
 });
 
 it('validates Strong’s IDs and canonical passage inputs', () => {
-  expect(adminUpdateEntrySchema.safeParse({ strongsId: 'not-an-id' }).success).toBe(false);
+  for (const schema of [adminUpdateEntrySchema, adminSyncVerseReferencesSchema]) {
+    expect(schema.parse({ strongsId: ' h0905a ' }).strongsId).toBe('H905A');
+    for (const strongsId of ['not-an-id', 'H589/H000', 'G0000A']) {
+      expect(schema.safeParse({ strongsId }).success).toBe(false);
+    }
+  }
   expect(adminUpsertVerseWordStudySchema.safeParse({ strongsId: 'H1', bookName: 'Fake book', chapter: 1, verse: 1 }).success).toBe(false);
   expect(adminUpsertVerseWordStudySchema.safeParse({ strongsId: 'H1', bookName: 'Genesis', chapter: 0, verse: 1 }).success).toBe(false);
 });

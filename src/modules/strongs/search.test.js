@@ -109,15 +109,16 @@ it('keeps the web-authored word studies on the random Browse page', async () => 
 });
 
 it('skips dictionary rows whose ids are outside the canonical Strong ranges', async () => {
-  prisma.strongsDictionary.count.mockResolvedValue(3);
+  prisma.strongsDictionary.count.mockResolvedValue(4);
   prisma.strongsDictionary.findMany.mockResolvedValue([
-    { strongsId: 'G24423' },
-    { strongsId: 'H7225' },
+    { strongsId: 'G24423A' },
+    { strongsId: 'H0905A' },
+    { strongsId: 'H0000A' },
     { strongsId: 'junk' },
   ]);
   translateSearchPage.mockImplementation(async entries => entries.map(entry => ({ ...entry, contentLanguage: 'en' })));
   const result = await getRandomWords(6, 'en', 'all', 'preview');
-  expect(result.data.data.map(entry => entry.strongsId)).toEqual(['H7225']);
+  expect(result.data.data.map(entry => entry.strongsId)).toEqual(['H0905A']);
 });
 
 it('returns an empty random page without querying rows when the dictionary is empty', async () => {

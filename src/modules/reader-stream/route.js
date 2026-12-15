@@ -6,6 +6,7 @@ import { loadReaderSource, loadExegesisIndex, loadBookIndex } from './sources.js
 import { streamReaderTranslation, abortable } from './service.js';
 import { formatApiResponse } from '../../utils/helpers.js';
 import { BIBLE_BOOK_NAMES } from '../bible/bookNames.js';
+import { strongsIdSchema } from '../strongs/validation.js';
 
 export const readerRequestSchema = z.object({
   kind: z.enum(['book-overview', 'book-introduction', 'book-headings', 'daily-verse', 'daily-devotion', 'daily-exegesis', 'verse-explanation', 'verse-resources', 'strongs-entry']),
@@ -14,7 +15,7 @@ export const readerRequestSchema = z.object({
   params: z.object({ bookName: z.enum([...Object.keys(BIBLE_BOOK_NAMES.en), 'Psalm']).optional(),
     chapter: z.number().int().min(1).max(150).optional(), verseNumber: z.number().int().min(1).max(176).optional(),
     id: z.string().regex(/^\d{1,19}$/).optional(),
-    strongsId: z.string().regex(/^[GH]\d{1,5}$/i).optional() }).strict().default({}),
+    strongsId: strongsIdSchema.optional() }).strict().default({}),
 }).strict().superRefine((value, ctx) => {
   if (['book-overview', 'book-introduction', 'book-headings', 'verse-explanation', 'verse-resources'].includes(value.kind) && !value.params.bookName) ctx.addIssue({ code: 'custom', message: 'Book is required' });
   if (['verse-explanation', 'verse-resources'].includes(value.kind) && (!value.params.chapter || !value.params.verseNumber)) ctx.addIssue({ code: 'custom', message: 'Verse reference is required' });

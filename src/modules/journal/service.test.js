@@ -256,7 +256,8 @@ describe("journal public content translation", () => {
   test("returns context-aware studied-word labels without changing the saved words", async () => {
     const words = [
       { surfaceText: "LORD", strongsId: "H3068", lemma: "יְהוָה" },
-      { surfaceText: "want", strongsId: "H2637", lemma: "חָסֵר" },
+      { surfaceText: "want", strongsId: "H02637", lemma: "חָסֵר" },
+      { surfaceText: "alone", strongsId: "h905a" },
       { surfaceText: "λόγος", strongsId: "G3056", lemma: "λόγος" },
     ];
     const strongsWords = JSON.stringify(words);
@@ -264,20 +265,26 @@ describe("journal public content translation", () => {
     prisma.strongsDictionary.findMany.mockResolvedValue([
       { strongsId: "H3068", shortDefinition: "the proper name of God" },
       { strongsId: "H2637", shortDefinition: "to lack, to be without" },
+      { strongsId: "H0905A", shortDefinition: "by oneself" },
     ]);
-    translateMany.mockResolvedValueOnce(["성경 단어: [여호와]", "성경 단어: [부족하다]"]);
+    translateMany.mockResolvedValueOnce(["성경 단어: [여호와]", "성경 단어: [부족하다]", "성경 단어: [홀로]"]);
     const result = await getJournalEntry({ id: 37, lang: "ko" }, "user-1");
     expect(translateMany.mock.calls[0][0]).toEqual([
       "Bible word (the proper name of God): [Jehovah]",
       "Bible word (to lack, to be without): [to lack]",
+      "Bible word (by oneself): [alone]",
     ]);
+    expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { strongsId: { in: expect.arrayContaining(["H0905A", "H905A", "H2637"]) } },
+    }));
     expect(result.returnData).toMatchObject({
       strongsWords,
       displayStrongsWordsLanguage: "ko",
       displayStrongsWords: [
         { ...words[0], displayLabel: "여호와" },
         { ...words[1], displayLabel: "부족하다" },
-        words[2],
+        { ...words[2], displayLabel: "홀로" },
+        words[3],
       ],
     });
   });

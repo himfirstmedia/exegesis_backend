@@ -3,16 +3,17 @@ import { translateBibleTopics, translateStrongsData } from './translation.js';
 import { translateSearchPage } from './searchTranslation.js';
 import { editionKey, getEditorialReferences, strongsAliases, strongsKey, withEditorialReferences } from './editorialWords.js';
 import { withStrongsGloss } from './surfaceText.js';
+import { canonicalStrongsId } from '../shared-study/normalization.js';
 
-// URL callers often pass "g25" or "G25" while the dictionary stores zero-padded
-// ids such as "G0025". Normalizing here keeps both forms resolvable.
-const normalizeStrongsId = (value) => {
-  if (typeof value !== 'string') return value;
-  const trimmed = value.trim();
-  const match = trimmed.match(/^([GHgh])\s*0*(\d+)$/);
-  if (!match) return trimmed.toUpperCase();
-  return `${match[1].toUpperCase()}${match[2].padStart(4, '0')}`;
-};
+const invalidStrongsId = { status: 400, message: 'Enter a valid Strong’s ID' };
+
+async function findDictionaryEntry(strongsId, options = {}) {
+  for (const id of strongsAliases(strongsId)) {
+    const entry = await prisma.strongsDictionary.findUnique({ ...options, where: { strongsId: id } });
+    if (entry) return entry;
+  }
+  return null;
+}
 
 const studyOnlyEntry = strongsId => ({
   strongsId, hasDictionaryEntry: false, language: strongsId.startsWith('G') ? 'greek' : 'hebrew',
@@ -118,13 +119,10 @@ const addCrossReferenceTexts = async (entries, translation) => {
 };
 
 export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyOffset = 0 } = {}) => {
-  const [normalizedId, ...aliases] = strongsAliases(strongsId);
-
   // Editorial records can change independently (explanation/resource editors).
   // Read them fresh; translation itself remains content-key cached.
 
   const query = {
-    where: { strongsId: normalizedId },
     ...(!bookName && { include: {
       verseExplanationWordStudies: {
         where: { explanation: { sharedStudyId: null } },
@@ -159,14 +157,9 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
       },
     } }),
   };
-  const [primary, refs] = await Promise.all([
-    prisma.strongsDictionary.findUnique(query), getEditorialReferences({ strongsId, ...(bookName ? { bookName } : {}) }),
+  const [entry, refs] = await Promise.all([
+    findDictionaryEntry(strongsId, query), getEditorialReferences({ strongsId, ...(bookName ? { bookName } : {}) }),
   ]);
-  let entry = primary;
-  for (const id of aliases) {
-    if (entry) break;
-    entry = await prisma.strongsDictionary.findUnique({ ...query, where: { strongsId: id } });
-  }
   if (bookName) {
     if (!entry && !refs.length) return { status: 404, message: 'Strong’s entry not found for this book' };
     const [word] = withEditorialReferences([
@@ -363,9 +356,10 @@ export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', l
 };
 
 export const getRelatedWords = async (strongsId, lang) => {
+  const aliases = strongsAliases(strongsId);
   // Find lemmas for this Strong's number via VerseWord table
   const verseWordLemmas = await prisma.verseWord.findMany({
-    where: { strongsId: normalizeStrongsId(strongsId) },
+    where: { strongsId: { in: aliases } },
     distinct: ['lemma'],
     select: { lemma: true },
   });
@@ -379,7 +373,7 @@ export const getRelatedWords = async (strongsId, lang) => {
   const relatedWords = await prisma.verseWord.findMany({
     where: {
       lemma: { in: lemmas },
-      strongsId: { not: null, not: strongsId },
+      strongsId: { not: null, notIn: aliases },
     },
     distinct: ['strongsId'],
     select: { strongsId: true },
@@ -408,11 +402,9 @@ export const getRelatedWords = async (strongsId, lang) => {
 };
 
 export const getVersesByStrongs = async (strongsId, translation = 'Berean', limit = 50, lang) => {
-  strongsId = normalizeStrongsId(strongsId);
-
   const words = await prisma.verseWord.findMany({
     where: {
-      strongsId,
+      strongsId: { in: strongsAliases(strongsId) },
       translation: editionKey(translation) === 'BSB' ? { in: ['BSB', 'Berean'] } : translation,
     },
     take: limit,
@@ -462,7 +454,7 @@ export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en',
     : null;
   const references = await getEditorialReferences({ bookName });
   const editorialIds = [...new Set(references.map(ref => strongsKey(ref.strongsId)))].filter(id =>
-    /^[HG]\d+[A-Z]?$/.test(id) && (!languageFilter || (id.startsWith('G') ? 'greek' : 'hebrew') === languageFilter));
+    canonicalStrongsId(id) && (!languageFilter || (id.startsWith('G') ? 'greek' : 'hebrew') === languageFilter));
   const editorialKeys = new Set(editorialIds);
   const where = {
     ...(languageFilter ? { language: { equals: languageFilter, mode: 'insensitive' } } : {}),
@@ -528,10 +520,8 @@ export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en',
 const RANDOM_BROWSE_WINDOW = 36;
 /** Canonical Strong's number ranges (Greek G1–G5624, Hebrew H1–H8674). */
 const isValidStrongsId = value => {
-  const match = String(value || '').trim().toUpperCase().match(/^([GH])(\d{1,5})$/);
-  if (!match) return false;
-  const number = Number(match[2]);
-  return number > 0 && number <= (match[1] === 'G' ? 5624 : 8674);
+  const id = canonicalStrongsId(value);
+  return id && Number.parseInt(id.slice(1), 10) <= (id.startsWith('G') ? 5624 : 8674);
 };
 const shuffle = values => {
   const result = [...values];
@@ -699,8 +689,9 @@ export const getTopicVerses = async (topicName, limit = 50, lang) => {
 };
 
 export const adminUpdateEntry = async (strongsId, data) => {
-  strongsId = normalizeStrongsId(strongsId);
-  const existing = await prisma.strongsDictionary.findUnique({ where: { strongsId } });
+  if (!canonicalStrongsId(strongsId)) return invalidStrongsId;
+  const existing = await findDictionaryEntry(strongsId);
+  strongsId = existing?.strongsId ?? strongsAliases(strongsId)[0];
   if ((!existing && !data.shortDefinition?.trim()) || (data.shortDefinition !== undefined && !data.shortDefinition.trim())) {
     return { status: 400, message: 'A short definition is required' };
   }
@@ -734,11 +725,12 @@ export const adminUpdateEntry = async (strongsId, data) => {
 };
 
 export const adminDeleteEntry = async (strongsId) => {
-  strongsId = normalizeStrongsId(strongsId);
-  const entry = await prisma.strongsDictionary.findUnique({ where: { strongsId }, include: { _count: { select: {
+  if (!canonicalStrongsId(strongsId)) return invalidStrongsId;
+  const entry = await findDictionaryEntry(strongsId, { include: { _count: { select: {
     verseWords: true, studyToolWords: true, verseWordStudies: true, verseExplanationWordStudies: true,
   } } } });
   if (!entry) return { status: 404, message: 'Strong’s entry not found' };
+  strongsId = entry.strongsId;
   const references = await getEditorialReferences({ strongsId });
   if (Object.values(entry._count).some(Boolean) || references.length) {
     return { status: 409, message: 'This word is in use. Remove its editorial links in their original editors first; imported Scripture mappings must be preserved.' };
@@ -841,9 +833,18 @@ export const getVerseUniqueWords = async (bookName, chapter, verse, translation 
 
   const refs = (await getEditorialReferences({ bookName, chapter, verse }))
     .filter(ref => editionKey(ref.translation) === editionKey(translation));
-  const missingIds = [...new Set(refs.map(ref => ref.strongsId))].filter(id => !seenIds.has(id));
-  const editorialEntries = missingIds.length ? await prisma.strongsDictionary.findMany({ where: { strongsId: { in: missingIds } }, orderBy: { strongsId: 'asc' } }) : [];
-  for (const entry of editorialEntries) uniqueEntries.push({ ...entry, surfaceText: refs.find(ref => ref.strongsId === entry.strongsId)?.surfaceText || null });
+  const seenKeys = new Set([...seenIds].map(strongsKey));
+  const missingRefs = refs.filter(ref => !seenKeys.has(strongsKey(ref.strongsId)));
+  const aliases = [...new Set(missingRefs.flatMap(ref => strongsAliases(ref.strongsId)))];
+  const editorialEntries = aliases.length ? await prisma.strongsDictionary.findMany({
+    where: { strongsId: { in: aliases } }, orderBy: { strongsId: 'asc' },
+  }) : [];
+  for (const entry of editorialEntries) {
+    const key = strongsKey(entry.strongsId);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    uniqueEntries.push({ ...entry, surfaceText: missingRefs.find(ref => strongsKey(ref.strongsId) === key)?.surfaceText || null });
+  }
   const enrichedEntries = await addCrossReferenceTexts(withEditorialReferences(uniqueEntries, refs), translation);
   const total = enrichedEntries.length;
 
@@ -865,6 +866,13 @@ export const getVerseUniqueWords = async (bookName, chapter, verse, translation 
 };
 
 // ── Sync verse references on StrongsDictionary from verse_word_studies ──
+
+export const adminSyncVerseReferences = async (strongsId) => {
+  const entry = await findDictionaryEntry(strongsId);
+  if (!entry) return { status: 404, message: 'Strong’s entry not found' };
+  const data = await syncVerseReferences(entry.strongsId);
+  return { status: 200, message: `Synced ${data.count} verse references for ${entry.strongsId}`, data };
+};
 
 export const syncVerseReferences = async (strongsId) => {
   if (!strongsId) return;
@@ -929,10 +937,11 @@ export const syncVerseReferences = async (strongsId) => {
 };
 
 export const upsertVerseWordStudy = async ({ strongsId, bookName, chapter, verse, translation, surfaceText, adminExplanation, createdBy }) => {
-  strongsId = normalizeStrongsId(strongsId);
+  if (!canonicalStrongsId(strongsId)) return invalidStrongsId;
   translation = editionKey(translation) === 'BSB' ? 'BSB' : translation;
-  const entry = await prisma.strongsDictionary.findUnique({ where: { strongsId } });
+  const entry = await findDictionaryEntry(strongsId);
   if (!entry) return { status: 400, message: 'Create the dictionary entry before attaching this word' };
+  strongsId = entry.strongsId;
   const effectiveVerse = verse || null;
 
   // Find existing study using the compound unique key that includes verse
@@ -960,9 +969,6 @@ export const upsertVerseWordStudy = async ({ strongsId, bookName, chapter, verse
       include: { strongs: true },
     });
   } else {
-    // Ensure Strong's entry exists to satisfy FK constraint. If missing,
-    // create a minimal placeholder so the new verseWordStudy can reference it.
-
     result = await prisma.verseWordStudy.create({
       data: {
         strongsId,
@@ -1053,7 +1059,7 @@ export const adminListAllVerseWordStudies = async ({ page = 0, pageSize = 50, se
     ];
   }
   if (bookName) where.bookName = bookName;
-  if (strongsId) where.strongsId = normalizeStrongsId(strongsId);
+  if (strongsId) where.strongsId = { in: strongsAliases(strongsId) };
 
   const [data, total] = await Promise.all([
     prisma.verseWordStudy.findMany({
@@ -1085,7 +1091,7 @@ export const adminListAllVerseWordStudies = async ({ page = 0, pageSize = 50, se
 
 export const getVerseWordStudiesForWord = async (strongsId) => {
   const studies = await prisma.verseWordStudy.findMany({
-    where: { strongsId },
+    where: { strongsId: { in: strongsAliases(strongsId) } },
     orderBy: [{ bookName: 'asc' }, { chapter: 'asc' }, { verse: 'asc' }],
     include: {
       strongs: {

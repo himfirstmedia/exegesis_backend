@@ -168,16 +168,8 @@ export const adminDeleteVerseWordStudy = asyncHandler(async (req, res) => {
 });
 
 export const adminSyncVerseReferences = asyncHandler(async (req, res) => {
-  const { strongsId } = req.body;
-  if (!strongsId) {
-    throw new ValidationError('strongsId is required');
-  }
-  const result = await strongsService.syncVerseReferences(strongsId);
-  res.json(formatApiResponse({
-    status: 200,
-    message: `Synced ${result.count} verse references for ${strongsId}`,
-    data: result,
-  }));
+  const result = await strongsService.adminSyncVerseReferences(req.body.strongsId);
+  res.status(result.status).json(formatApiResponse(result));
 });
 
 export const adminSyncAllVerseReferences = asyncHandler(async (req, res) => {
