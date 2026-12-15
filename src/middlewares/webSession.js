@@ -27,8 +27,9 @@ export function isWebProxy(headers) {
 }
 
 export function requestClientIp(req) {
-  const forwarded = req.headers["x-exegesis-client-ip"];
-  return isWebProxy(req.headers) && typeof forwarded === "string" && isIP(forwarded) ? forwarded : req.ip;
+  const headers = req.headers ?? {};
+  const forwarded = headers["x-exegesis-client-ip"];
+  return isWebProxy(headers) && typeof forwarded === "string" && isIP(forwarded) ? forwarded : req.ip;
 }
 
 export function webAuthResponse(req, res, next) {

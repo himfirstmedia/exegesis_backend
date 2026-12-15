@@ -18,6 +18,13 @@ const templateArguments = {
     reporter: { firstName: 'Reader', email: 'reader@example.com' },
     adminUrl: 'https://app.exegesisproject.org/admin',
   }],
+  renewalFailed: [{ deadline: new Date(Date.now() + 86_400_000), sandbox: true }],
+  planInvitation: [{
+    ownerName: 'Reader',
+    planName: 'Sower',
+    inviteUrl: 'https://app.exegesisproject.org/invite/TEST-1',
+    expiresAt: new Date(Date.now() + 86_400_000),
+  }],
 };
 
 test.each(Object.keys(emailTemplates))('%s sends the remote logo without an attachment', async (name) => {
