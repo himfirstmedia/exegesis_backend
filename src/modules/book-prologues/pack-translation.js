@@ -28,7 +28,7 @@ function personNames(source) {
 // Words that are genuinely identical in the target language (cognates, loan
 // terms, and the app's existing French UI headings) must not fail validation.
 const UNCHANGED_ALLOWED = {
-  fr: new Set(['Introduction', 'Application', 'Conclusion', 'Question', 'Questions', 'Testament']),
+  fr: new Set(['Introduction', 'Application', 'Conclusion', 'Question', 'Questions', 'Testament', 'Providence', 'Assurance']),
   de: new Set(['Testament']),
   ro: new Set(['Testament']),
   pl: new Set(['Testament']),

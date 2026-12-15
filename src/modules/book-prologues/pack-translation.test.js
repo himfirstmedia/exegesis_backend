@@ -12,6 +12,10 @@ test('French name-only genealogy chains are valid without forcing a fake transla
 test.each(['fr', 'de', 'ro', 'pl'])('accepts the native Testament heading unchanged in %s', language => {
   expect(overviewTranslationIssue(job('Testament', 'background', 'background'), 'Testament', source, language)).toBeNull();
 });
+test.each(['Providence', 'Assurance'])('accepts the native French cognate %s unchanged in French', text => {
+  expect(overviewTranslationIssue(job(text, 'mainThemes'), text, source, 'fr')).toBeNull();
+  expect(overviewTranslationIssue(job(text, 'mainThemes'), text, source, 'es')).toBe('UNCHANGED_SOURCE');
+});
 test('does not accept an unchanged English Testament heading in an unrelated language', () => {
   expect(overviewTranslationIssue(job('Testament', 'background', 'background'), 'Testament', source, 'es')).toBe('UNCHANGED_SOURCE');
 });
