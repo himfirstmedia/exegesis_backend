@@ -67,6 +67,17 @@ describe('Bible translation downloads', () => {
     );
   });
 
+  test('rejects a range request for an online-only translation before opening a stream', async () => {
+    getXmlFilePath.mockImplementationOnce(() => {
+      throw Object.assign(new Error('This translation is available for online reading only'), { status: 403 });
+    });
+    const req = { params: { translationId: 'NKJV' }, headers: { range: 'bytes=0-10' } };
+    const res = makeResponse();
+    await downloadTranslation(req, res);
+    expect(res.status).toHaveBeenCalledWith(403);
+    expect(fs.createReadStream).not.toHaveBeenCalled();
+  });
+
   test.each(['bytes=100-', 'bytes=50-25', 'garbage', 'bytes=-0'])(
     'rejects an invalid or unsatisfiable range: %s',
     async range => {

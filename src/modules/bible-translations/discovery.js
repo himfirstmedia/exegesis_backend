@@ -224,7 +224,7 @@ export const findLanguagePrefix = (baseName) => {
   return null;
 };
 
-const readTranslationName = (filePath) => {
+export const readTranslationName = (filePath) => {
   let handle;
   try {
     handle = fs.openSync(filePath, 'r');

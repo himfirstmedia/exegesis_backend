@@ -4,10 +4,11 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { parseString } from 'xml2js';
 import { cache } from '../../services/cacheService.js';
-import { discoverBibles } from './discovery.js';
+import { discoverBibles, readTranslationName } from './discovery.js';
 import {
   getTranslationLicense,
   isRedistributable,
+  PERMISSION,
 } from './licensing.js';
 
 // Module directory — resolves via import.meta in ESM (production) and falls
@@ -21,6 +22,30 @@ const MODULE_DIR = (() => {
 })();
 const XML_DIR = path.join(MODULE_DIR, 'Holy-Bible-XML-Format');
 const XML_CACHE_VERSION = 'v3';
+const NKJV_XML_PATH = process.env.BIBLE_NKJV_XML_PATH?.trim();
+const NKJV_ALLOW_DOWNLOAD = process.env.BIBLE_NKJV_ALLOW_DOWNLOAD === 'true';
+const NKJV_FILE_ID = 'EnglishNKJVBible';
+const NKJV_COPYRIGHT = 'Scripture taken from the New King James Version®. Copyright © 1982 by Thomas Nelson. Used by permission. All rights reserved.';
+
+function configuredNkjv() {
+  if (!NKJV_XML_PATH) return null;
+  try {
+    const filePath = path.resolve(NKJV_XML_PATH);
+    const stat = fs.statSync(filePath);
+    if (!stat.isFile()) throw new Error('Expected an NKJV Bible XML file');
+    const title = readTranslationName(filePath);
+    if (!title || !/\b(?:NKJV?|New King James(?: Version)?)\b/i.test(title)) {
+      throw new Error('Expected an NKJV Bible XML');
+    }
+    return {
+      shortId: 'NKJV', fileId: NKJV_FILE_ID, language: 'en', languageName: 'English', prefix: 'English',
+      fileName: `${NKJV_FILE_ID}.xml`, filePath, fileSize: stat.size,
+    };
+  } catch {
+    console.error('[Bible] BIBLE_NKJV_XML_PATH must point to a readable NKJV Bible XML file.');
+    return null;
+  }
+}
 
 // Persisted precomputed books/chapters metadata (books, chapter counts, verse
 // counts). Built once per translation by scanning the XML, then written to disk
@@ -162,11 +187,30 @@ let _catalogById = new Map();
 let _catalogByFile = new Map();
 let _catalogByShortId = new Map();
 
+// English editions are presented in a deliberate order: the free default first,
+// then the licensed NKJV. Everything else keeps the discovery order.
+const PREFERRED_ENGLISH_ORDER = ['Berean', 'NKJV'];
+const CATALOG_ORDER_VERSION = 'v2';
+
+const orderCatalogEntries = (entries) => {
+  const pinned = [];
+  for (const shortId of PREFERRED_ENGLISH_ORDER) {
+    const entry = entries.find(
+      (candidate) => candidate.language === 'en' && candidate.shortId === shortId,
+    );
+    if (entry) pinned.push(entry);
+  }
+  if (pinned.length === 0) return entries;
+  return [...pinned, ...entries.filter((entry) => !pinned.includes(entry))];
+};
+
 const buildCatalog = () => {
   if (_catalogCache) return _catalogCache;
   const entries = discoverBibles(XML_DIR);
-  _catalogCache = entries;
-  for (const e of entries) {
+  const nkjv = configuredNkjv();
+  if (nkjv) entries.push(nkjv);
+  _catalogCache = orderCatalogEntries(entries);
+  for (const e of _catalogCache) {
     _catalogById.set(e.shortId, e);
     _catalogByFile.set(e.fileId, e);
     // Maintain a mapping from fileId -> shortId
@@ -182,7 +226,7 @@ const buildCatalog = () => {
       }
     }
   }
-  return entries;
+  return _catalogCache;
 };
 
 buildCatalog();
@@ -221,6 +265,7 @@ export const TRANSLATION_DISPLAY_NAMES = {
   'GW': { name: "God's Word", year: '1995' },
   'HCSB': { name: 'Holman Christian Standard', year: '2004' },
   'KJV': { name: 'King James Version', year: '1769' },
+  'NKJV': { name: 'New King James Version', year: '1982' },
   'LSB': { name: 'Legacy Standard Bible', year: '2021' },
   'MEV': { name: 'Modern English Version', year: '2014' },
   'NASB': { name: 'New American Standard Bible', year: '1995' },
@@ -391,15 +436,12 @@ const getCatalogPresentation = (entry) => {
 };
 
 // Alias map: alternate spellings / abbreviations that must resolve to a
-// canonical SHORT_IDS key. Daily-verse seed data and admin submissions
-// historically stored values like "NKJV" while the canonical id is "NKJ",
-// which made getVerse throw "Translation not found" and daily verses
-// silently return empty text.
+// canonical SHORT_IDS key for older stored references and API clients.
 const TRANSLATION_ALIASES = {
-  // NKJ was retired (the New King James Version is copyrighted); the free
-  // Tyndale 1537 replaced it and old references still resolve.
-  'NKJV': 'Tyndale',
-  'NKJ': 'Tyndale',
+  // Keep the legacy Tyndale fallback on deployments without NKJV configured.
+  // Once configured, an unavailable file must not be mistaken for another edition.
+  'NKJV': NKJV_XML_PATH ? 'NKJV' : 'Tyndale',
+  'NKJ': NKJV_XML_PATH ? 'NKJV' : 'Tyndale',
   'TL': 'Tyndale',
   'LivingBible': 'Tyndale',
   'LIVING': 'Tyndale',
@@ -414,7 +456,7 @@ const TRANSLATION_ALIASES = {
 
 /**
  * Resolve any user-facing translation identifier to its canonical SHORT_IDS
- * key. Handles aliases (NKJV → NKJ), case variants (darby → Darby), full XML
+ * key. Handles aliases, case variants (darby → Darby), full XML
  * file names, and display names. Returns the original id if unknown so the
  * caller can surface a precise "Translation not found".
  */
@@ -426,6 +468,7 @@ export const normalizeTranslationId = (id) => {
   if (TRANSLATION_ALIASES[trimmed]) return TRANSLATION_ALIASES[trimmed];
 
   const lower = trimmed.toLowerCase();
+  if (lower === 'nkj' || lower === 'nkjv') return TRANSLATION_ALIASES.NKJV;
   const canonical = Object.keys(SHORT_IDS).find(
     (k) => k.toLowerCase() === lower,
   );
@@ -506,8 +549,11 @@ const getParsedBible = async (id) => {
 
 const getXmlPath = (id) => {
   const fullId = toFullId(id);
-  const filePath = path.join(XML_DIR, `${fullId}.xml`);
-  if (!fs.existsSync(filePath)) {
+  const external = _catalogByFile.get(NKJV_FILE_ID);
+  const filePath = fullId === NKJV_FILE_ID || fullId === 'NKJV'
+    ? external?.filePath
+    : path.join(XML_DIR, `${fullId}.xml`);
+  if (!filePath || !fs.existsSync(filePath)) {
     throw new Error('Translation not found');
   }
   return filePath;
@@ -682,10 +728,11 @@ const findChapter = (book, chapterNumber) => {
 };
 
 export const getAllTranslations = async () => {
-  const cached = await cache.get('bible', `translations:all:${XML_CACHE_VERSION}`);
+  const entries = buildCatalog();
+  const cacheKey = `translations:all:${XML_CACHE_VERSION}:order-${CATALOG_ORDER_VERSION}${_catalogById.has('NKJV') ? `:nkjv:${NKJV_ALLOW_DOWNLOAD}` : ''}`;
+  const cached = await cache.get('bible', cacheKey);
   if (cached) return cached;
 
-  const entries = buildCatalog();
   const translations = entries.map((e) => {
     const displayInfo = TRANSLATION_DISPLAY_NAMES[e.shortId];
     const override = CATALOG_PRESENTATION_OVERRIDES[e.shortId];
@@ -698,17 +745,20 @@ export const getAllTranslations = async () => {
       languageName: e.languageName,
       fileSize: e.fileSize,
       description: null,
-      copyright: null,
+      copyright: e.shortId === 'NKJV' ? NKJV_COPYRIGHT : null,
       link: null,
+      ...getNkjvAvailability(e),
     };
   });
 
-  await cache.set('bible', `translations:all:${XML_CACHE_VERSION}`, translations);
+  await cache.set('bible', cacheKey, translations);
   return translations;
 };
 
 export const getTranslationInfo = async (id) => {
-  const cached = await cache.get('bible', `translation:${XML_CACHE_VERSION}:${id}`);
+  const entry = getCatalogEntry(id);
+  const cacheKey = `translation:${XML_CACHE_VERSION}:${entry?.shortId || id}`;
+  const cached = await cache.get('bible', cacheKey);
   if (cached) return cached;
 
   const parsed = await getParsedBible(id);
@@ -717,14 +767,14 @@ export const getTranslationInfo = async (id) => {
 
   const result = {
     id: shortId,
-    name: bible.$.translation || bible.$.name || shortId,
+    name: shortId === 'NKJV' ? getTranslationDisplayName(shortId) : bible.$.translation || bible.$.name || shortId,
     shortName: shortId,
     description: bible.$.title || bible.$.info || null,
-    copyright: bible.$.status || bible.$.info || null,
+    copyright: shortId === 'NKJV' ? NKJV_COPYRIGHT : bible.$.status || bible.$.info || null,
     link: bible.$.link || null
   };
 
-  await cache.set('bible', `translation:${XML_CACHE_VERSION}:${id}`, result);
+  await cache.set('bible', cacheKey, result);
   return result;
 };
 
@@ -1127,6 +1177,14 @@ export const getReadingProgress = async (id, startBookName, startChapter, endBoo
 // ── Catalog & download helpers (for on-device download feature) ──
 
 /** Returns the full discovered catalog (lightweight; no XML parse). */
+const getNkjvAvailability = entry => entry.shortId === 'NKJV' ? {
+  license: PERMISSION,
+  attribution: NKJV_COPYRIGHT,
+  source: 'Thomas Nelson',
+  offlineMode: NKJV_ALLOW_DOWNLOAD ? 'free' : 'unavailable',
+  redistributable: NKJV_ALLOW_DOWNLOAD,
+} : {};
+
 export const getCatalog = () => {
   const entries = buildCatalog();
   return entries.map((e) => {
@@ -1145,6 +1203,7 @@ export const getCatalog = () => {
       attribution: license?.attribution || '',
       source: license?.source || '',
       redistributable: isRedistributable(e.fileId),
+      ...getNkjvAvailability(e),
     };
   });
 };
@@ -1183,8 +1242,14 @@ export const getTranslationDisplayNameFromXml = async (id) => {
 
 /** Returns the absolute file path for a translation, or throws. */
 export const getXmlFilePath = (id) => {
+  if (typeof id === 'string' && /^NKJV?$/i.test(id.trim()) && !_catalogById.has('NKJV')) {
+    throw new Error('Translation not found');
+  }
   const entry = getCatalogEntry(id);
   if (!entry) throw new Error('Translation not found');
+  if (entry.shortId === 'NKJV' && !NKJV_ALLOW_DOWNLOAD) {
+    throw Object.assign(new Error('This translation is available for online reading only'), { status: 403 });
+  }
   return entry.filePath;
 };
 
@@ -1210,6 +1275,7 @@ export const getBibleMetadata = async (id) => {
     bookCount: books.length,
     chapterCount: totalChapters,
     verseCount: totalVerses,
+    ...getNkjvAvailability(entry),
   };
   _metadataCache.set(entry.fileId, meta);
   return meta;

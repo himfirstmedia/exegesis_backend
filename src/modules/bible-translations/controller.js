@@ -920,6 +920,9 @@ export const downloadTranslation = async (req, res) => {
     res.setHeader('X-Bible-Size', String(stat.size));
     fs.createReadStream(filePath).pipe(res);
   } catch (error) {
+    if (error.status === 403) {
+      return res.status(403).json({ success: false, message: error.message });
+    }
     if (error.message === 'Translation not found') {
       return res.status(404).json({ success: false, message: error.message });
     }

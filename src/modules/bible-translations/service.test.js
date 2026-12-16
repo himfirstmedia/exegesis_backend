@@ -95,6 +95,12 @@ describe('catalog presentation', () => {
     });
   });
 
+  test('starts the English catalog with Berean without inventing an unconfigured NKJV', () => {
+    const english = getCatalog().filter((entry) => entry.language === 'en');
+    expect(english[0].id).toBe('Berean');
+    expect(english.some((entry) => entry.id === 'NKJV')).toBe(false);
+  });
+
   test.each([
     ['Assamese', 'AssameseBible.xml'],
     ['Dogri', 'DogriBible.xml'],
