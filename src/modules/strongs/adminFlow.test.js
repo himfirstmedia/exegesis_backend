@@ -105,7 +105,7 @@ it('joins a padded dictionary word to its study and paginates study-only words w
   const first = await getBookWords('John', 1, 0, 'en', 'Greek');
   const second = await getBookWords('John', 1, 1, 'en', 'Greek');
   const args = prisma.strongsDictionary.findMany.mock.calls[0][0];
-  expect(args.where.language).toEqual({ equals: 'greek', mode: 'insensitive' });
+  expect(args.where.strongsId).toEqual({ startsWith: 'G', mode: 'insensitive' });
   expect(args.where.OR[1].strongsId.in).toEqual(expect.arrayContaining(['G0025', 'G25', 'G0026', 'G26']));
   expect(first.data).toMatchObject({ total: 2, hasNext: true, contentLanguage: 'en', data: [{
     strongsId: 'G25', hasDictionaryEntry: false, shortDefinition: '',

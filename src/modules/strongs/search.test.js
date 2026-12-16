@@ -31,7 +31,7 @@ it('caps search pages at two and preserves offset, total and the canonical langu
   translateSearchPage.mockImplementation(async entries => entries.map(entry => ({ ...entry, contentLanguage: 'hi' })));
   const result = await searchStrongs('thanks', 50, 2, 'hi', 'Hebrew');
   expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
-    take: 2, skip: 2, where: expect.objectContaining({ language: { equals: 'Hebrew', mode: 'insensitive' } }),
+    take: 2, skip: 2, where: expect.objectContaining({ strongsId: { startsWith: 'H', mode: 'insensitive' } }),
   }));
   expect(result.data).toMatchObject({ total: 8, hasNext: true, contentLanguage: 'hi' });
   expect(translateSearchPage).toHaveBeenCalledWith(expect.arrayContaining([
@@ -51,6 +51,29 @@ it('caps Browse at four fully translated rows and advances using the requested o
   expect(translateSearchPage).toHaveBeenCalledWith(expect.any(Array), 'hi');
 });
 
+it('searches inside the selected verse and uses the imported surface word if there is no study note', async () => {
+  prisma.strongsDictionary.count.mockResolvedValue(5);
+  prisma.strongsDictionary.findMany.mockResolvedValue([{
+    strongsId: 'H7225', shortDefinition: 'Beginning', fullDefinition: 'The start of a period',
+    verseWords: [{ bookName: 'Genesis', chapter: 1n, verse: 1n, surfaceText: 'In the beginning', translation: 'BSB' }],
+  }]);
+
+  const { data } = await getBookWords('Genesis', 1, 1, 'en', 'all', 'study', { chapter: 1, verse: 1, q: 'beginning' });
+
+  expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
+    skip: 1, take: 1,
+    where: expect.objectContaining({
+      OR: expect.arrayContaining([{ verseWords: { some: { bookName: 'Genesis', chapter: 1n, verse: 1n } } }]),
+      AND: [expect.objectContaining({ OR: expect.arrayContaining([{ verseWords: { some: expect.objectContaining({ chapter: 1n, verse: 1n }) } }]) })],
+    }),
+  }));
+  expect(data.nextOffset).toBe(2);
+  expect(data.data[0]).toMatchObject({
+    fullDefinition: 'The start of a period',
+    contextualStudies: [{ surfaceText: 'In the beginning', reference: { bookName: 'Genesis', chapter: 1, verseNumber: 1 } }],
+  });
+});
+
 it('keeps Browse totals and the language marker on an empty last page', async () => {
   prisma.strongsDictionary.findMany.mockResolvedValue([]);
   prisma.strongsDictionary.count.mockResolvedValue(1);
@@ -68,7 +91,7 @@ it('returns a shuffled random window without requiring a book filter', async () 
   expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
     skip: 32,
     take: 36,
-    where: { language: { equals: 'hebrew', mode: 'insensitive' } },
+    where: { strongsId: { startsWith: 'H', mode: 'insensitive' } },
   }));
   expect(result.data).toMatchObject({ total: 100, hasNext: true, contentLanguage: 'fr', nextOffset: null });
   expect(result.data.data).toHaveLength(6);

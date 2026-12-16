@@ -50,6 +50,17 @@ it('translates a compact study heading in context and preserves the transliterat
   });
 });
 
+it('returns the missing Hebrew headword on translated Browse cards without translating the script', async () => {
+  const [entry] = await translateSearchPage([{
+    strongsId: 'H3034', language: 'greek', originalWord: null, transliteration: null,
+    contextualStudies: [{ surfaceText: 'Praise — yadah', customDefinition: 'To praise.' }],
+  }], 'hi');
+  expect(entry).toMatchObject({
+    originalWord: 'יָדָה', transliteration: 'yadah', language: 'hebrew',
+    contextualStudies: [expect.objectContaining({ surfaceTextGloss: 'HI:Praise', customDefinition: 'HI:To praise.' })],
+  });
+});
+
 it('rejects the entire page instead of returning English or partial translations', async () => {
   translateText.mockRejectedValue(new Error('provider offline'));
   await expect(translateSearchPage([{ shortDefinition: 'Give thanks.' }], 'hi'))

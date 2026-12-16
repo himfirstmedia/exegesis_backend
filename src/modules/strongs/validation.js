@@ -12,6 +12,7 @@ const strongsId = strongsIdSchema;
 const editorialText = z.string().max(30000).nullable().optional();
 
 const lang = z.string().optional();
+const passageNumber = z.coerce.number().int().min(1).max(200).optional();
 
 export const searchStrongsSchema = z.object({
   q: z.string().optional().default(''),
@@ -22,10 +23,13 @@ export const searchStrongsSchema = z.object({
 });
 
 export const getBookWordsSchema = z.object({
+  q: z.string().trim().max(120).optional(),
+  chapter: passageNumber,
+  verse: passageNumber,
   limit: z.coerce.number().int().min(1).max(500).optional(),
   offset: z.coerce.number().int().min(0).optional(),
   language: z.string().optional(),
-  view: z.enum(['preview']).optional(),
+  view: z.enum(['preview', 'study']).optional(),
   lang,
 });
 
@@ -38,6 +42,8 @@ export const getRandomWordsSchema = z.object({
 
 export const getStrongsEntrySchema = z.object({
   lang,
+  chapter: passageNumber,
+  verse: passageNumber,
   bookName: z.enum(CANONICAL_BOOK_ORDER).optional(),
   studyOffset: z.coerce.number().int().nonnegative().optional(),
 });

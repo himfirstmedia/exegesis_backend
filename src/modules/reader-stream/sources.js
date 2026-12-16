@@ -19,7 +19,7 @@ const withWordStudies = data => {
   }
   if (!Array.isArray(studies)) return data;
   const words = studies.map(item => {
-    const word = withWordStudyGloss(item);
+    const word = item?.surfaceTextGloss !== undefined ? item : withWordStudyGloss(item);
     return word?.strongs && typeof word.strongs === 'object'
       ? { ...word, strongs: withStrongsGloss(word.strongs) }
       : word;

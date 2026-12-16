@@ -28,7 +28,8 @@ import { hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, stro
 import { invalidateVerseExplanationCache } from "../ai/service.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 import { browseVerseExplanationPage } from "./verseExplanationBrowse.js";
-import { withWordStudyGloss, withWordStudyDisplay, wordStudyGlossInput, translatedWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
+import { withWordStudyDisplay, wordStudyGlossInput, translatedWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
+import { withOriginalStudyHeadword } from "../strongs/originalHeadword.js";
 
 const sharedStudy = () => sharedStudyReaders(prisma);
 
@@ -1004,9 +1005,10 @@ export const getVerseExplanation = async (data) => {
     withLegacyVerseExplanationFields(serializeBigInt(record)),
     ),
   );
+  serialized.wordStudies = serialized.wordStudies.map(withOriginalStudyHeadword);
 
   if (target.toLowerCase() !== "en") {
-    const wordStudies = serialized.wordStudies.map(withWordStudyGloss);
+    const wordStudies = serialized.wordStudies;
     const glossOptions = { ...WORD_STUDY_GLOSS_OPTIONS, throwOnFailure: false };
     const glosses = wordStudies.map(study => study.surfaceTextGloss || "");
     const inputs = wordStudies.map((study, index) => glosses[index]

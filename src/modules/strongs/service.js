@@ -4,8 +4,18 @@ import { translateSearchPage } from './searchTranslation.js';
 import { editionKey, getEditorialReferences, strongsAliases, strongsKey, withEditorialReferences } from './editorialWords.js';
 import { withStrongsGloss } from './surfaceText.js';
 import { canonicalStrongsId } from '../shared-study/normalization.js';
+import { withOriginalHeadword } from './originalHeadword.js';
 
 const invalidStrongsId = { status: 400, message: 'Enter a valid Strong’s ID' };
+
+// Legacy rows can have a stale language label even when their Strong’s ID is valid.
+const dictionaryLanguageFilter = language => {
+  const value = language?.toLowerCase();
+  if (value === 'hebrew' || value === 'greek') {
+    return { strongsId: { startsWith: value === 'hebrew' ? 'H' : 'G', mode: 'insensitive' } };
+  }
+  return value && value !== 'all' ? { language: { equals: language, mode: 'insensitive' } } : {};
+};
 
 async function findDictionaryEntry(strongsId, options = {}) {
   for (const id of strongsAliases(strongsId)) {
@@ -23,6 +33,24 @@ const studyOnlyEntry = strongsId => ({
 
 const BROWSE_PREVIEW_LIMIT = 6;
 const BROWSE_STUDIES_LIMIT = 3;
+const verseWordScope = (bookName, chapter, verse) => ({
+  bookName, ...(chapter ? { chapter: BigInt(chapter) } : {}),
+  ...(chapter && verse ? { verse: BigInt(verse) } : {}),
+});
+const passageWord = (bookName, chapter, verse) => ({
+  where: verseWordScope(bookName, chapter, verse),
+  orderBy: [{ verse: 'asc' }, { wordOrder: 'asc' }, { id: 'asc' }],
+  take: 1,
+  select: { surfaceText: true, bookName: true, chapter: true, verse: true, translation: true },
+});
+const withPassageSurface = ({ verseWords, ...entry }) => {
+  const word = verseWords?.[0];
+  if (!word || entry.contextualStudies.length) return entry;
+  return { ...entry, contextualStudies: [{
+    surfaceText: word.surfaceText, customDefinition: null, sortOrder: 0, themes: [],
+    reference: { bookName: word.bookName, chapter: Number(word.chapter), verseNumber: Number(word.verse), bibleVersion: word.translation },
+  }] };
+};
 const shortPreview = (value, limit) => {
   const text = value?.trim() || '';
   if (text.length <= limit) return text;
@@ -30,7 +58,7 @@ const shortPreview = (value, limit) => {
   const breakAt = head.lastIndexOf(' ');
   return `${breakAt > limit / 2 ? head.slice(0, breakAt) : head}…`;
 };
-const toBrowsePreview = entry => {
+const toBrowsePreview = (entry, includeDefinition = false) => {
   // Do not send the full definitions, duplicate notes in verseReferences, or
   // dozens of studies per card to the translation pipeline for a list page.
   const { fullDefinition, adminExplanation, crossReferences, verseReferences, contextualStudies,
@@ -38,6 +66,8 @@ const toBrowsePreview = entry => {
   const first = contextualStudies[0];
   return {
     ...word, shortDefinition: shortPreview(word.shortDefinition || fullDefinition, 180),
+    ...(includeDefinition && !first?.customDefinition && fullDefinition && fullDefinition !== word.shortDefinition
+      ? { fullDefinition: shortPreview(fullDefinition, 280) } : {}),
     contextualStudyCount: contextualStudies.length,
     contextualStudies: first ? [{
       reference: first.reference, surfaceText: first.surfaceText, sortOrder: first.sortOrder,
@@ -118,11 +148,12 @@ const addCrossReferenceTexts = async (entries, translation) => {
   }));
 };
 
-export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyOffset } = {}) => {
+export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, chapter, verse, studyOffset } = {}) => {
   // Editorial records can change independently (explanation/resource editors).
   // Read them fresh; translation itself remains content-key cached.
 
   const query = {
+    ...(bookName && chapter && { include: { verseWords: passageWord(bookName, chapter, verse) } }),
     ...(!bookName && { include: {
       verseExplanationWordStudies: {
         where: { explanation: { sharedStudyId: null } },
@@ -158,7 +189,7 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
     } }),
   };
   const [entry, refs] = await Promise.all([
-    findDictionaryEntry(strongsId, query), getEditorialReferences({ strongsId, ...(bookName ? { bookName } : {}) }),
+    findDictionaryEntry(strongsId, query), getEditorialReferences({ strongsId, ...(bookName ? { bookName, chapter, verse } : {}) }),
   ]);
   const pageStudies = async (word) => {
     const { contextualStudies: studies, verseReferences, ...fields } = word;
@@ -176,14 +207,14 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
     const [word] = withEditorialReferences([
       entry ? { ...entry, hasDictionaryEntry: true } : studyOnlyEntry(strongsKey(strongsId)),
     ], refs);
-    return pageStudies(word);
+    return pageStudies(withPassageSurface(word));
   }
 
   if (!entry) {
     if (refs.length) {
       const [study] = withEditorialReferences([studyOnlyEntry(strongsKey(strongsId))], refs);
       if (studyOffset !== undefined) return pageStudies(study);
-      return translateResponse({ status: 200, message: 'Strong’s verse studies fetched successfully', data: study }, lang);
+      return translateResponse({ status: 200, message: 'Strong’s verse studies fetched successfully', data: withOriginalHeadword(study) }, lang);
     }
     return { status: 404, message: 'Strongs entry not found' };
   }
@@ -217,7 +248,7 @@ export const getStrongsEntry = async (strongsId, lang = 'en', { bookName, studyO
   // Attach the reader-language gloss split from every saved surface text, so
   // full entries (random Browse details) carry the same localized word labels
   // as the paged list rows.
-  return translateResponse({ status: 200, message: 'Strongs entry fetched successfully', data: withStrongsGloss(currentEntry) }, lang);
+  return translateResponse({ status: 200, message: 'Strongs entry fetched successfully', data: withStrongsGloss(withOriginalHeadword(currentEntry)) }, lang);
 };
 
 export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', language) => {
@@ -232,7 +263,7 @@ export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', l
       data: { data, total: matches ? 1 : 0, hasNext: false, contentLanguage: lang } };
   }
   const strongsQuery = trimmedQuery.toUpperCase();
-  const where = {};
+  const where = dictionaryLanguageFilter(language);
   if (trimmedQuery) where.OR = [
       { strongsId: { contains: strongsQuery, mode: 'insensitive' } },
       { originalWord: { contains: trimmedQuery, mode: 'insensitive' } },
@@ -270,9 +301,6 @@ export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', l
         },
       },
     ];
-  if (language && language.toLowerCase() !== 'all') {
-    where.language = { equals: language, mode: 'insensitive' };
-  }
 
   const [data, total] = await Promise.all([
     prisma.strongsDictionary.findMany({
@@ -452,28 +480,47 @@ export const getVersesByStrongs = async (strongsId, translation = 'Berean', limi
   return translateResponse({ status: 200, message: 'Verses fetched successfully', data: result.slice(0, limit) }, lang);
 };
 
-export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en', language = 'all', view) => {
-  const preview = view === 'preview';
+export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en', language = 'all', view, { q, chapter, verse } = {}) => {
+  const preview = view === 'preview' || view === 'study';
   limit = Math.min(preview ? BROWSE_PREVIEW_LIMIT : 4, Math.max(1, limit));
   const languageFilter = language && language.toLowerCase() !== 'all'
     ? language.toLowerCase()
     : null;
-  const references = await getEditorialReferences({ bookName });
+  const references = await getEditorialReferences({ bookName, chapter, verse });
+  const occurrence = verseWordScope(bookName, chapter, verse);
+  const term = q?.trim();
+  const exactId = term && canonicalStrongsId(term);
+  const match = { contains: term, mode: 'insensitive' };
+  const matchesNote = ref => exactId
+    ? strongsKey(ref.strongsId) === exactId
+    : [ref.surfaceText, ref.adminExplanation].some(value => value?.toLowerCase().includes(term.toLowerCase()));
   const editorialIds = [...new Set(references.map(ref => strongsKey(ref.strongsId)))].filter(id =>
     canonicalStrongsId(id) && (!languageFilter || (id.startsWith('G') ? 'greek' : 'hebrew') === languageFilter));
   const editorialKeys = new Set(editorialIds);
+  const editorialAliases = [...new Set([
+    ...editorialIds.flatMap(strongsAliases),
+    ...references.filter(ref => editorialKeys.has(strongsKey(ref.strongsId))).map(ref => ref.strongsId),
+  ])];
+  const matchedRefs = term ? references.filter(matchesNote).map(ref => ref.strongsId) : [];
+  const matchingIds = term ? new Set(matchedRefs.map(strongsKey)) : editorialKeys;
   const where = {
-    ...(languageFilter ? { language: { equals: languageFilter, mode: 'insensitive' } } : {}),
-    OR: [{ verseWords: { some: { bookName } } }, { strongsId: { in: [...new Set([
-      ...editorialIds.flatMap(strongsAliases),
-      ...references.filter(ref => editorialKeys.has(strongsKey(ref.strongsId))).map(ref => ref.strongsId),
-    ])] } }],
+    ...dictionaryLanguageFilter(languageFilter),
+    OR: [{ verseWords: { some: occurrence } }, { strongsId: { in: editorialAliases } }],
+    ...(term && { AND: [{ OR: exactId
+      ? [{ strongsId: { in: [...strongsAliases(exactId), ...matchedRefs] } }]
+      : [
+        ...['strongsId', 'originalWord', 'transliteration', 'shortDefinition', 'fullDefinition'].map(field => ({ [field]: match })),
+        { verseWords: { some: { ...occurrence, OR: [{ surfaceText: match }, { lemma: match }] } } },
+        { strongsId: { in: [...matchedRefs, ...[...matchingIds].flatMap(strongsAliases)] } },
+      ],
+    }] }),
   };
   const select = {
     strongsId: true, originalWord: true, transliteration: true, pronunciation: true,
     shortDefinition: true, fullDefinition: true, language: true, partOfSpeech: true,
     grammaticalCase: true, gender: true, number: true, usageCount: true,
     crossReferences: true, adminExplanation: true,
+    ...(chapter && { verseWords: passageWord(bookName, chapter, verse) }),
   };
   let entries;
   let total;
@@ -493,7 +540,7 @@ export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en',
       const key = strongsKey(strongsId);
       if (!byKey.has(key) || strongsId === strongsAliases(key)[0]) byKey.set(key, strongsId);
     }
-    const keys = [...new Set([...byKey.keys(), ...editorialIds])].sort(
+    const keys = [...new Set([...byKey.keys(), ...editorialIds.filter(id => matchingIds.has(id))])].sort(
       (a, b) => strongsAliases(a)[0].localeCompare(strongsAliases(b)[0]),
     );
     total = keys.length;
@@ -509,8 +556,8 @@ export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en',
     });
   }
 
-  const enriched = withEditorialReferences(entries, references);
-  const translated = await translateSearchPage(preview ? enriched.map(toBrowsePreview) : enriched, lang);
+  const enriched = withEditorialReferences(entries, references).map(withPassageSurface);
+  const translated = await translateSearchPage(preview ? enriched.map(entry => toBrowsePreview(entry, view === 'study')) : enriched, lang);
   const hasNext = offset + entries.length < total && entries.length > 0;
   return {
     status: 200,
@@ -541,12 +588,7 @@ const shuffle = values => {
 export const getRandomWords = async (limit = 6, lang = 'en', language = 'all', view) => {
   const preview = view === 'preview';
   const take = Math.min(preview ? BROWSE_PREVIEW_LIMIT : 4, Math.max(1, limit));
-  const languageFilter = language && language.toLowerCase() !== 'all'
-    ? language.toLowerCase()
-    : null;
-  const where = languageFilter
-    ? { language: { equals: languageFilter, mode: 'insensitive' } }
-    : {};
+  const where = dictionaryLanguageFilter(language);
   const total = await prisma.strongsDictionary.count({ where });
   if (!total) {
     return {
@@ -579,7 +621,7 @@ export const getRandomWords = async (limit = 6, lang = 'en', language = 'all', v
     ? await getEditorialReferences({ strongsIds: picked.map(entry => entry.strongsId) })
     : [];
   const enriched = withEditorialReferences(picked, references);
-  const translated = await translateSearchPage(preview ? enriched.map(toBrowsePreview) : enriched, lang);
+  const translated = await translateSearchPage(preview ? enriched.map(entry => toBrowsePreview(entry)) : enriched, lang);
   return {
     status: 200,
     message: 'Random words fetched successfully',

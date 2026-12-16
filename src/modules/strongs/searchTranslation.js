@@ -2,6 +2,7 @@ import { streamReaderTranslation } from '../reader-stream/service.js';
 import { serializeBigInt } from '../../utils/helpers.js';
 import { AppError } from '../../utils/AppError.js';
 import { withSurfaceGloss, withWordStudyGloss, withWordStudyDisplay } from './surfaceText.js';
+import { withOriginalHeadword } from './originalHeadword.js';
 
 // Reuse the reader's complete prose traversal, canonical-value protection,
 // provider validation and cache. A search page is published atomically rather
@@ -17,7 +18,7 @@ export async function translateSearchPage(entries, language = 'en') {
   let complete = false;
   let failure;
   await streamReaderTranslation({
-    kind: 'strongs-search', source: { data: prepare(serializeBigInt(entries)) }, fields: ['data'], language,
+    kind: 'strongs-search', source: { data: prepare(serializeBigInt(entries.map(withOriginalHeadword))) }, fields: ['data'], language,
     emit: async (event, frame) => {
       if (event === 'meta') current = frame.data;
       if (event === 'patch') {

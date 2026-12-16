@@ -1,5 +1,6 @@
 import * as bibleService from "./service.js";
 import { formatApiResponse } from "../../utils/helpers.js";
+import { completeWordStudySurface } from "../strongs/originalHeadword.js";
 
 export const addHighlight = async (req, res) => {
   try {
@@ -201,10 +202,27 @@ export const getVerseExplanationForEdit = async (req, res) => {
   }
 };
 
+export const previewWordStudyHeadword = (req, res) => {
+  const { surfaceText, strongsId } = req.body ?? {};
+  if (typeof surfaceText !== 'string' || typeof strongsId !== 'string' ||
+      surfaceText.length > 1000 || strongsId.length > 100) {
+    return res.status(400).json(formatApiResponse({ status: 400, message: "Invalid word study heading" }));
+  }
+  const row = { surfaceText, strongsId };
+  const completed = completeWordStudySurface(row);
+  return res.status(200).json(formatApiResponse({
+    status: 200, data: { surfaceText: completed === row ? null : completed.surfaceText },
+  }));
+};
+
 export const addVerseExplanation = async (req, res) => {
   try {
+    const body = req.body;
+    const editorData = !body?.referenceOnly && Array.isArray(body?.wordStudies)
+      ? { ...body, wordStudies: body.wordStudies.map(completeWordStudySurface) }
+      : body;
     const result = await bibleService.addVerseExplanation(
-      req.body,
+      editorData,
       req.user.id,
     );
     return res.status(result.status).json(formatApiResponse(result));

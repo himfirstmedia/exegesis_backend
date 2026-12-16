@@ -46,7 +46,9 @@ export function splitSurfaceText(value, { compactDash = false } = {}) {
   if (!text) return { gloss: '', original: '' };
   // An ASCII hyphen with no spaces is ambiguous, so only accept the compact
   // editor format in word-study headings, not in general dictionary text.
-  const split = text.match(/^(.+?)(?:[^\S\r\n]*[—–][^\S\r\n]*|[^\S\r\n]+-[^\S\r\n]*|[^\S\r\n]*-[^\S\r\n]+)(.+)$/u) ||
+  // An editor may keep a dash in the gloss before the appended original word.
+  const split = text.match(/^(.+)\s+—\s+([\p{Script=Hebrew}\p{Script=Greek}].*)$/u) ||
+    text.match(/^(.+?)(?:[^\S\r\n]*[—–][^\S\r\n]*|[^\S\r\n]+-[^\S\r\n]*|[^\S\r\n]*-[^\S\r\n]+)(.+)$/u) ||
     (compactDash && text.match(/^([\p{Lu}][\p{Script=Latin}\p{M}]+)-([\p{Ll}][\p{Script=Latin}\p{M}'’]*)$/u));
   if (split) {
     const leading = split[1].trim();
