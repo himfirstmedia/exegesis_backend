@@ -1,4 +1,5 @@
 import { validVerseRange } from '../../utils/verseRange.js';
+import { canonicalBook } from '../shared-study/normalization.js';
 import { profile } from './profile.js';
 import { candidates, summarize, words } from './sentences.js';
 import { editionWording } from './wording.js';
@@ -32,8 +33,9 @@ function shortPoint(text, casing) {
 // several references in one chapter. The translation service owns XML caching.
 function passageReader(loadChapter) {
   const chapters = new Map();
-  return async (version, { bookName, chapter, verseNumber, verseEnd }) => {
+  return async (version, { bookName: requestedBook, chapter, verseNumber, verseEnd }) => {
     if (!validVerseRange(verseNumber, verseEnd)) return '';
+    const bookName = canonicalBook(requestedBook) || requestedBook;
     const key = `${version}:${bookName}:${chapter}`;
     if (!chapters.has(key)) {
       chapters.set(key, loadChapter(version, bookName, Number(chapter))
@@ -52,6 +54,7 @@ function passageReader(loadChapter) {
 }
 
 /** Derive a read-only edition from an already hydrated, serialized study.
+ * Works for any book with an eligible study and Scripture in both editions.
  * Never mutate a cached Prisma result, create new Bible text or invent IDs. */
 export async function generateNkjvStudy(record, loadChapter) {
   if (!/^(BSB|Berean)$/i.test(record.bibleVersion) || !record.exegesis?.explanationText?.trim()) return null;

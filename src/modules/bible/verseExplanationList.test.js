@@ -98,6 +98,31 @@ test("requires NKJV Scripture even for a study already stored as NKJV", async ()
   expect(getVerses).not.toHaveBeenCalled();
 });
 
+test.each([["Psalm", "Psalms"], ["Psalms", "Psalm"]])(
+  "generates an NKJV explanation for %s when the source is stored as %s",
+  async (bookName, storedBook) => {
+    const source = { ...record(), bookName: storedBook, chapter: 23n, verseNumber: 1n,
+      bibleVersion: "Berean", wordStudies: [], practicalApps: [], crossReferences: [], themes: [] };
+    cache.getOrSet.mockImplementationOnce((_namespace, _key, load) => load());
+    if (storedBook === "Psalm") {
+      cache.getOrSet.mockImplementationOnce((_namespace, _key, load) => load());
+      prisma.verseExplanation.findUnique.mockResolvedValueOnce(null);
+    }
+    prisma.verseExplanation.findUnique.mockResolvedValueOnce(source);
+    hasNkjv.mockReturnValueOnce(true);
+    getVerses.mockClear();
+    getVerses.mockImplementation(async () => ({
+      verses: [{ verseNumber: 1, text: "The LORD is my shepherd; I shall not want." }],
+    }));
+    const result = await getVerseExplanation({ bookName, chapter: 23, verseNumber: 1, bibleVersion: "NKJV" });
+    expect(result.data).toMatchObject({ bibleVersion: "NKJV", generation: { sourceVersion: "Berean" } });
+    expect(prisma.verseExplanation.findUnique).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { bookName_chapter_verseNumber: { bookName: storedBook, chapter: 23n, verseNumber: 1n } },
+    }));
+    expect(getVerses.mock.calls).toEqual([["NKJV", "Psalms", 23], ["BSB", "Psalms", 23]]);
+  },
+);
+
 test("returns localized surface text with its transliteration, canonical heading and Strong’s IDs", async () => {
   const headings = ["Handful – Mela", "Rest –Nachath", "Rest– Nachath", "Rest–Nachath", "Pursuit — Ra'yown", "λόγος"];
   // Use matching dictionary entries: a missing link triggers headword

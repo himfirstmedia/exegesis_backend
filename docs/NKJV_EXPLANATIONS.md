@@ -1,5 +1,19 @@
 # NKJV explanation model
 
+## Book coverage
+
+The generator accepts passages from all 66 canonical books. Genesis supplied
+the editorial examples used to tune the summarizer; it is not a runtime
+restriction. Generation requires an existing BSB/Berean explanation and the
+matching Scripture in both editions. A stored NKJV explanation can be read
+directly with the matching NKJV Scripture. A book can be fully available in the
+NKJV Bible reader while some or all of its verse explanations are still missing.
+
+Run `npm run report:verse-explanations -- --missing` to locate gaps in the
+stored studies. Use the [verse explanation importer](VERSE_EXPLANATION_IMPORT.md)
+to add reviewed source studies. Those passages are then eligible for NKJV
+generation without changing or retraining the engine.
+
 ## Evidence and editorial exclusions
 
 The [Genesis reference document](https://docs.google.com/document/d/10JkPC5llZ-IMyasnwHaArq5X02rYarC7NgnM5c6jkLo/edit?tab=t.0)
@@ -164,6 +178,12 @@ changed term, the service can add a short definition from that linked study
 within the section budget. Ambiguous recognized source phrases are labeled
 BSB; ordinary paraphrases may retain source vocabulary. Localization follows
 generation. The canonical cache is shared; stream cache keys hash the result.
+
+On Railway, mount the approved NKJV XML privately and set
+`BIBLE_NKJV_XML_PATH` to its absolute path **inside the backend container**.
+The file must be readable at startup. A local development path does not
+configure Railway. `BIBLE_NKJV_ALLOW_DOWNLOAD` is separate from online
+generation and can stay disabled.
 
 The admin list keeps its existing cursor pagination and source IDs. Search
 `NKJV` to find eligible cards. Open one and select **Preview NKJV**. Editing

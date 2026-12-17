@@ -24,7 +24,7 @@ import {
 } from "../../utils/contentLanguage.js";
 import { sharedStudyReaders } from "../shared-study/client.js";
 import { deleteUnusedStudies, hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
-import { hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, strongsText } from "../shared-study/normalization.js";
+import { canonicalBook, hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, strongsText } from "../shared-study/normalization.js";
 import { generateNkjvStudy, isNkjv } from "../ai/service.js";
 import { readerEdition, editionId } from "./readerEdition.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
@@ -942,16 +942,16 @@ export const getVerseExplanationForEdit = async (data = {}) => {
 };
 
 export const getVerseExplanation = async (data) => {
-  const { bookName, chapter, verseNumber, lang = "en" } = data;
+  const { bookName: requestedBook, chapter, verseNumber, lang = "en" } = data;
   const target = normalizeLanguage(lang);
 
-  if (!bookName || !chapter || !verseNumber)
+  if (!requestedBook || !chapter || !verseNumber)
     return {
       status: 400,
       message: "bookName, chapter, and verseNumber are required",
     };
 
-  const record = await cache.getOrSet(
+  const loadStudy = bookName => cache.getOrSet(
     "bible",
     verseExplanationCacheKey(bookName, chapter, verseNumber),
     async () => {
@@ -999,9 +999,17 @@ export const getVerseExplanation = async (data) => {
     86400,
   );
 
+  const bookName = canonicalBook(requestedBook) || requestedBook;
+  let record = await loadStudy(bookName);
+  // Older imports used the singular spelling. Keep each stored key cached
+  // separately so saving an editor's original record still invalidates it.
+  if (!record && bookName === "Psalms") record = await loadStudy("Psalm");
+  else if (!record && requestedBook !== bookName) record = await loadStudy(requestedBook);
+
   if (!record) return { status: 404, message: "Verse explanation not found" };
 
   let study = withLegacyVerseExplanationFields(serializeBigInt(record));
+  study.bookName = bookName;
   const requestedEdition = data.bibleVersion ?? data.translationId ?? data.versionId;
   const nkjv = isNkjv(requestedEdition);
   const reader = readerEdition(nkjv ? "NKJV" : requestedEdition, getVerses);

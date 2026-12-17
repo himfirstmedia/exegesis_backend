@@ -56,6 +56,24 @@ test('does not mislabel missing or partial Scripture, or adapt other editions', 
   expect(await generateNkjvStudy(source, async () => { throw Error('offline'); })).toBeNull();
 });
 
+test('adapts a Revelation study and resolves a legacy Psalm citation from NKJV', async () => {
+  const record = {
+    ...source, bookName: 'Revelation', chapter: 22, verseNumber: 21, wordStudies: [],
+    exegesis: { explanationText: 'Revelation closes with a blessing of grace.' },
+    crossReferences: [{ bookName: 'Psalm', chapter: 23, verseNumber: 1 }],
+  };
+  const load = jest.fn(async (_edition, book) => ({
+    verses: book === 'Psalms' ? [{ verseNumber: 1, text: 'The LORD is my shepherd; I shall not want.' }]
+      : [{ verseNumber: 21, text: 'The grace of our Lord Jesus Christ be with you all. Amen.' }],
+  }));
+  const study = await generateNkjvStudy(record, load);
+  expect(study).toMatchObject({ bookName: 'Revelation', bibleVersion: 'NKJV',
+    exegesis: record.exegesis,
+    crossReferences: [{ referenceText: 'The LORD is my shepherd; I shall not want.' }],
+  });
+  expect(load).toHaveBeenCalledWith('NKJV', 'Psalms', 23);
+});
+
 test('the learned summarizer returns a complete continuous passage without cutting a sentence', () => {
   const input = Array.from({ length: 12 }, (_, i) =>
     `Observation ${i} explains how the text describes the creation of the earth.`).join(' ');
