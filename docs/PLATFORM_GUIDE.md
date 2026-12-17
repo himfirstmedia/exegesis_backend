@@ -81,7 +81,7 @@ R2 objects when clients use that URL form.
 | `/book-prologues` | Book context/overview content |
 | `/verse-resources` | Passage resources, comparisons and section counts |
 | `/popular-searches` | Popular-search recording/query/maintenance features |
-| `/ai` | Template/context-based explanations and prompt generation |
+| `/ai` | Read-time edition-specific verse explanations |
 | `/translation` | Text/batch translation, detection, language and service status |
 | `/tts` | Voice list, speech, timed speech and status |
 | `/push` | Token registration/removal, settings and test notification |
@@ -450,11 +450,9 @@ quality depend on the provider/device.
 
 ## AI-labelled study helpers
 
-`/ai/explain` and `/ai/generate-prompt` currently use local templates, themes,
-genre rules, Scripture text, prologue/context data and caches. No external
-OpenAI/Azure model integration is implied by the module name. Document any future
-provider change explicitly, including how generated content differs from curated
-study resources and published Scripture.
+`/ai/explain` serves the same rich study as the Bible reader. NKJV is derived
+locally from a stored BSB/Berean study and the configured Scripture XML. See
+[the study and training notes](NKJV_EXPLANATIONS.md) for the API and limitations.
 
 # Subscriptions and Stripe
 
@@ -1001,7 +999,7 @@ with appropriate non-production accounts/data.
 | `src/realtime/index.js` | Authenticated realtime server and support receipts |
 | `src/modules/text-to-text-translation/` | Translation API and provider orchestration |
 | `src/modules/tts/service.js` | Voice synthesis and fallback |
-| `src/modules/ai/service.js` | Template/context explanation engine |
+| `src/modules/ai/service.js` | Read-only NKJV study generator |
 | `.env.example` | Shareable configuration inventory |
 
 Related documents: [R2 migration report](R2_ACCOUNT_MIGRATION.md),

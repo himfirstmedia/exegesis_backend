@@ -51,7 +51,7 @@ order are reported separately from actual source edits.
 | `bible/dailyContentTranslation.js` | Structured cross-reference quotation/commentary translation, without translating passage identity or Strong's IDs. |
 | `landing/service.js` | Shared explanation/application in public daily verse before shaping/caching. |
 | `push/service.js` | Hydrate daily content before formatting; test the formatter only, never send to copied recipients. |
-| `ai/service.js` | Add shared link to narrow explanation selects; shared hydration before context generation; invalidate in-memory as well as Redis caches. |
+| `ai/service.js` | Derive NKJV from the Bible service's hydrated study after the canonical cache read. |
 | `verse-resources/service.js` | Hydrated rich explanation composition and exports; distinguish independent resource editorial content from linked study content. |
 | `strongs/editorialWords.js` | Read shared contextual words (including compound/unresolved IDs), suppress superseded legacy links and retain standalone/resource attachments. |
 | `services/accountDeletion.js` | Delete owned feature rows only; shared studies and migration evidence must survive. Review any source-evidence privacy/redaction policy separately. |

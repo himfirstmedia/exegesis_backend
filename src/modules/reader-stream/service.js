@@ -31,11 +31,11 @@ export function abortable(promise, signal) {
 
 /** One ordered stream; provider calls/cache stay entirely on the server. */
 export async function streamReaderTranslation({ source, fields, atomicFields, availableScopes,
-  kind, scope, language, signal, emit, reserveCharacters = () => {}, translate = translateText }) {
-  let plan = buildReaderPlan(source, fields, atomicFields, { chunkCharacters: getReaderChunkCharacters() });
+  kind, scope, verseAction, language, signal, emit, reserveCharacters = () => {}, translate = translateText }) {
+  let plan = buildReaderPlan(source, fields, atomicFields, { chunkCharacters: getReaderChunkCharacters(), verseAction });
   // Preserve the existing document size support: near the job-count limit use
   // the previous chunk size rather than rejecting a previously valid document.
-  if (plan.jobs.length > MAX_READER_CHUNKS) plan = buildReaderPlan(source, fields, atomicFields);
+  if (plan.jobs.length > MAX_READER_CHUNKS) plan = buildReaderPlan(source, fields, atomicFields, { verseAction });
   const characters = plan.jobs.reduce((sum, job) => sum + job.text.length, 0);
   if (characters > MAX_READER_CHARACTERS || plan.jobs.length > MAX_READER_CHUNKS) {
     throw Object.assign(new Error('Reader document is too large'), { status: 413 });
@@ -43,7 +43,7 @@ export async function streamReaderTranslation({ source, fields, atomicFields, av
   // Bumped whenever post-translation normalization changes so cached documents
   // cannot keep serving older prose (for example untranslated book names).
   const version = plan.jobs.some(job => job.glossContext) || fields.includes('wordStudies') ? 'v5' : 'v4';
-  const key = `${version}:${kind}:${scope || ''}:${language}:${plan.sourceVersion}`;
+  const key = `${version}:${kind}:${verseAction || scope || ''}:${language}:${plan.sourceVersion}`;
   const cached = await cache.get('reader-stream', key).catch(() => null);
   checkAbort(signal);
   const pendingFields = completed => [...new Set(plan.jobs.slice(completed).map(job => job.field))];

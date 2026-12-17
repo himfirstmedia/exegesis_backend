@@ -12,6 +12,7 @@ import * as strongs from '../strongs/service.js';
 import * as translations from '../bible-translations/service.js';
 import { prisma } from '../../config/db.js';
 import { loadReaderSource, loadBookIndex, loadExegesisIndex, splitSurfaceText } from './sources.js';
+import { buildReaderPlan } from './plan.js';
 
 beforeEach(() => jest.resetAllMocks());
 it.each([
@@ -36,7 +37,7 @@ it('uses a numeric book ordinal so providers cannot misread hyphenated ordinals'
   expect(result.atomicFields).toContain('title');
 });
 
-it('streams every rich verse-action field, including nested Strongs data', async () => {
+it('keeps the full unscoped study stream compatible with other consumers', async () => {
   bible.getVerseExplanation.mockResolvedValue({ status: 200, data: {
     id: '1', exegesis: { explanationText: 'Explanation' }, studyMetadata: { introduction: 'Intro' },
     wordStudies: [{ surfaceText: 'λόγος', strongs: { shortDefinition: 'word' } }],
@@ -46,6 +47,79 @@ it('streams every rich verse-action field, including nested Strongs data', async
   const result = await loadReaderSource({ kind: 'verse-explanation', params: { bookName: 'John', chapter: 1, verseNumber: 1 } });
   expect(bible.getVerseExplanation).toHaveBeenCalledWith(expect.objectContaining({ lang: 'en' }));
   expect(result.fields).toEqual(['exegesis', 'studyMetadata', 'wordStudies', 'practicalApps', 'crossReferences', 'themes']);
+});
+
+describe('mobile verse actions', () => {
+  const params = { bookName: 'Genesis', chapter: 1, verseNumber: 25, bibleVersion: 'NKJV' };
+  const request = verseAction => ({ kind: 'verse-explanation', verseAction, params });
+  beforeEach(() => {
+    bible.getVerseExplanation.mockResolvedValue({ status: 200, data: {
+      id: 12, ...params, sourceBibleVersion: 'Berean', verseText: 'Selected scripture',
+      exegesis: { explanationText: 'Explanation', applicationText: '', id: 13 },
+      explanation: 'Duplicate', application: 'Legacy application',
+      studyMetadata: { introduction: 'Intro', backgroundAuthor: 'Moses', backgroundContext: 'Book context',
+        backgroundBook: 'Unused book field', finalThoughts: 'Conclusion' },
+      practicalApps: [{ applicationText: 'Other application' }], themes: [{ themeName: 'Theme' }],
+      crossReferences: [{ commentary: 'Commentary' }],
+      wordStudies: [{
+        id: 14, sortOrder: 2, alignment: 'related', strongsId: 'H2416/H776', strongsIds: ['H2416', 'H776'],
+        surfaceText: 'Beast — חַי', linkedHeadwords: ['חַי (chay)', 'אֶרֶץ (eretz)'],
+        strongs: { strongsId: 'H2416', originalWord: 'חַי', transliteration: 'chay', language: 'hebrew',
+          shortDefinition: 'Living animal', fullDefinition: 'Unused full definition', adminExplanation: 'Admin note',
+          verseReferences: [{ bookName: 'Genesis', chapter: 1, verse: 24, verseText: 'Selected citation', verseWords: ['Hidden'] }],
+          crossReferenceDetails: [{ reference: 'Genesis 1:29', verseText: 'Selected cross-reference', translation: 'NKJV' }],
+          crossReferences: 'Genesis 1:24, Genesis 1:29.' },
+      }, { surfaceText: 'Earth', customDefinition: 'The dry land.', strongs: { strongsId: 'H776', shortDefinition: 'Earth' } }],
+    } });
+  });
+
+  it('returns only the Explain prose and folds legacy application into the visible field', async () => {
+    const { source, fields } = await loadReaderSource(request('explain'));
+    expect(bible.getVerseExplanation).toHaveBeenCalledWith({ ...params, lang: 'en' });
+    expect(fields).toEqual(['exegesis', 'studyMetadata']);
+    expect(source).toEqual({ bibleVersion: 'NKJV', exegesis: { explanationText: 'Explanation',
+      applicationText: 'Legacy application' }, studyMetadata: { introduction: 'Intro' } });
+  });
+
+  it.each([
+    [{ learnMore: 'Legacy advice' }, 'Legacy advice'],
+    [{ learnMore: 'A conclusion', finalThoughts: 'A conclusion' }, undefined],
+    [{ learnMore: 'First point Second point', takeaways: ['First point', 'Second point'] }, undefined],
+    [{ learnMore: 'Intro', studyMetadata: { introduction: 'Intro' } }, undefined],
+  ])('keeps genuine legacy application without repeating introduction or conclusion (%j)', async (legacy, applicationText) => {
+    bible.getVerseExplanation.mockResolvedValue({ status: 200, data: { explanation: 'Legacy explanation', ...legacy } });
+    const { source } = await loadReaderSource(request('explain'));
+    expect(source.exegesis).toEqual({ explanationText: 'Legacy explanation', ...(applicationText && { applicationText }) });
+  });
+
+  it('returns just the edition-specific Author and Book prose for Background', async () => {
+    const { source, fields } = await loadReaderSource(request('background'));
+    expect(fields).toEqual(['studyMetadata']);
+    expect(source).toEqual({ bibleVersion: 'NKJV', studyMetadata: { backgroundAuthor: 'Moses', backgroundContext: 'Book context' } });
+  });
+
+  it('keeps headings, visible meanings and citations, and only translates gloss and definition prose', async () => {
+    const { source, fields } = await loadReaderSource(request('strongs'));
+    expect(fields).toEqual(['wordStudies']);
+    expect(source).toEqual({ bibleVersion: 'NKJV', wordStudies: [{
+      sortOrder: 2, alignment: 'related', strongsId: 'H2416/H776', linkedHeadwords: ['חַי (chay)', 'אֶרֶץ (eretz)'],
+      surfaceText: 'Beast — חַי', surfaceTextGloss: 'Beast', surfaceTextOriginal: 'חַי',
+      strongs: { strongsId: 'H2416', originalWord: 'חַי', transliteration: 'chay', language: 'hebrew',
+        shortDefinition: 'Living animal', crossReferences: 'Genesis 1:24, Genesis 1:29.',
+        verseReferences: [{ bookName: 'Genesis', chapter: 1, verse: 24, verseText: 'Selected citation' }],
+        crossReferenceDetails: [{ reference: 'Genesis 1:29', verseText: 'Selected cross-reference' }] },
+    }, { surfaceText: 'Earth', surfaceTextGloss: 'Earth', surfaceTextOriginal: '', customDefinition: 'The dry land.',
+      strongs: { strongsId: 'H776' } }] });
+    const plan = buildReaderPlan(source, fields, [], { verseAction: 'strongs' });
+    expect(plan.jobs.map(job => job.text)).toEqual(['Beast', 'Living animal', 'Earth', 'The dry land.']);
+    const translated = ['Bête', 'Animal vivant', 'Terre', 'Le sol sec.'];
+    expect(plan.render(translated).wordStudies[0].strongs.verseReferences).toEqual(source.wordStudies[0].strongs.verseReferences);
+  });
+
+  it.each([404, 503])('preserves lookup error %d', async status => {
+    bible.getVerseExplanation.mockResolvedValue({ status });
+    await expect(loadReaderSource(request('background'))).rejects.toMatchObject({ status });
+  });
 });
 
 it('splits an admin word gloss from its canonical original-language text', () => {

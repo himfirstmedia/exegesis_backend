@@ -7,13 +7,13 @@ const BODY_KEYS = new Set(['text', 'content', 'description', 'definition', 'mean
 // Structural / canonical values. They are preserved verbatim and never sent to
 // a translation provider. Anything else is reader prose.
 const METADATA = new Set(['id', 'bookName', 'chapter', 'verse', 'verseNumber', 'verseStart',
-  'verseEnd', 'reference', 'ref', 'passageReference', 'bibleVersion', 'translation',
+  'verseEnd', 'reference', 'ref', 'passageReference', 'bibleVersion', 'translation', 'sourceBibleVersion', 'sourceTranslation',
   'displayDate', 'displayTime', 'createdOn', 'updatedOn', 'chapters', 'isPublished',
   'published', 'sortOrder', 'order', 'wordOrder', 'range', 'strongsId', 'strongsIds',
-  'verseRefs', 'originalWord', 'original', 'surfaceText', 'surfaceTextOriginal', 'canonicalSurfaceText', 'displaySurfaceText', 'word',
+  'verseRefs', 'originalWord', 'original', 'linkedHeadwords', 'surfaceText', 'surfaceTextOriginal', 'canonicalSurfaceText', 'displaySurfaceText', 'word',
   'transliteration', 'pronunciation', 'language', 'usageCount', 'url', 'href', 'author',
   'toolType', 'strongs', 'lemma', 'grammar', 'morphology', 'abbreviation', 'type', 'code',
-  'slug', 'key', 'verseWords']);
+  'slug', 'key', 'verseWords', 'generation', 'alignment', 'studyKind', 'linkSource']);
 
 const reference = /^(?:[1-3]\s+)?[A-Za-z][A-Za-z ]+\s+\d+(?::[\d,; :–—-]+)?$/;
 /** "John 3:16", "John 3:16; Romans 5:8", "Genesis 1:1, 2:3" and similar. */
@@ -47,12 +47,15 @@ export function splitReaderText(value, maxCharacters = CHUNK_CHARACTERS) {
 }
 
 /** Only allowlisted reader fields leave the server; source prose never does. */
-export function buildReaderPlan(source, fields, atomicFields = [], { chunkCharacters = CHUNK_CHARACTERS } = {}) {
+export function buildReaderPlan(source, fields, atomicFields = [], { chunkCharacters = CHUNK_CHARACTERS, verseAction } = {}) {
   const jobs = [];
   const literal = (value, display = false) => ({ kind: 'literal', value, display });
   const build = (value, key, field, atomic = false, glossContext) => {
     atomic ||= atomicFields.includes(key);
     if (typeof value === 'string') {
+      if (verseAction === 'strongs' && ['crossReferences', 'verseReferences', 'verseText'].includes(key)) return literal(value, true);
+      if (source.bibleVersion && (key === 'verseText' || key === 'referenceText' ||
+          (key === 'text' && (field === 'crossReferences' || field === 'text')))) return literal(value, true);
       // Bible versions, names, original-language words, Strong's ids, etc.
       // stay canonical. `translation` is prose only in the interlinear table,
       // and the book author is prose only when it is the requested field.

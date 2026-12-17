@@ -94,6 +94,15 @@ it('keeps reference lists and original-language verse words canonical', () => {
     verseWords: ['λόγος', 'ἦν'], verseText: 'FR:In the beginning was the Word.' });
 });
 
+it('keeps selected Scripture literal while localizing the surrounding study', () => {
+  const source = { bibleVersion: 'NKJV', sourceBibleVersion: 'BSB',
+    crossReferences: [{ verseText: 'And God called the firmament Heaven.', commentary: 'A note.' }] };
+  const plan = buildReaderPlan(source, ['crossReferences']);
+  expect(plan.jobs.map(job => job.text)).toEqual(['A note.']);
+  expect(plan.render(['Une note.'])).toMatchObject({ sourceBibleVersion: 'BSB',
+    crossReferences: [{ verseText: source.crossReferences[0].verseText, commentary: 'Une note.' }] });
+});
+
 it('preserves structural reader metadata while translating nested prose', () => {
   const original = {
     interlinearWords: [{ original: 'λόγος', strongs: 'G3056', transliteration: 'logos', translation: 'word', grammar: 'N-NSM', lemma: 'λόγος' }],

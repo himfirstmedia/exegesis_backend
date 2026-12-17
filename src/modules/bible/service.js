@@ -4,7 +4,7 @@ import { validVerseRange, verseEndData } from '../../utils/verseRange.js';
 import { localizeListPreviews } from '../admin/listPreview.js';
 import { prisma } from "../../config/db.js";
 import { canonicalBookIndex } from "../../constants/bible-books.js";
-import { getVerse } from "../../modules/bible-translations/service.js";
+import { getVerse, getVerses, hasNkjv } from "../../modules/bible-translations/service.js";
 import { cache } from "../../services/cacheService.js";
 import {
   normalizeLanguage,
@@ -25,7 +25,8 @@ import {
 import { sharedStudyReaders } from "../shared-study/client.js";
 import { deleteUnusedStudies, hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
 import { hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, strongsText } from "../shared-study/normalization.js";
-import { invalidateVerseExplanationCache } from "../ai/service.js";
+import { generateNkjvStudy, isNkjv } from "../ai/service.js";
+import { readerEdition, editionId } from "./readerEdition.js";
 import { cachedVerseExplanationList, invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 import { browseVerseExplanationPage } from "./verseExplanationBrowse.js";
 import { withWordStudyDisplay, wordStudyGlossInput, translatedWordStudyGloss, WORD_STUDY_GLOSS_OPTIONS } from "../strongs/surfaceText.js";
@@ -1000,11 +1001,31 @@ export const getVerseExplanation = async (data) => {
 
   if (!record) return { status: 404, message: "Verse explanation not found" };
 
-  const serialized = await addCrossReferenceDetailsToExplanation(
-    await addVerseTextToStrongReferences(
-    withLegacyVerseExplanationFields(serializeBigInt(record)),
-    ),
-  );
+  let study = withLegacyVerseExplanationFields(serializeBigInt(record));
+  const requestedEdition = data.bibleVersion ?? data.translationId ?? data.versionId;
+  const nkjv = isNkjv(requestedEdition);
+  const reader = readerEdition(nkjv ? "NKJV" : requestedEdition, getVerses);
+  if (nkjv && !hasNkjv()) return { status: 503, message: "NKJV Scripture is unavailable" };
+  if (nkjv && !isNkjv(study.bibleVersion)) {
+    const generated = await generateNkjvStudy(study, getVerses);
+    if (!generated) return { status: 404, message: "NKJV explanation unavailable for this passage" };
+    study = generated;
+  }
+  // Generated references already came from the edition XML, including
+  // dictionary citations. The search index may only have Berean text.
+  let serialized = study;
+  if (!study.generation && reader.id) {
+    const verseText = await reader.passage(study);
+    if (!verseText) return { status: 404, message: "Selected passage unavailable" };
+    const wordStudies = await Promise.all(study.wordStudies.map(async row => {
+      const mapped = await reader.word(row, study, row.strongsId);
+      return row.strongs ? { ...mapped, strongs: await reader.entry(row.strongs) } : mapped;
+    }));
+    serialized = { ...study, sourceBibleVersion: study.bibleVersion, bibleVersion: reader.id, verseText,
+      wordStudies, crossReferences: await reader.references(study.crossReferences || []) };
+  } else if (!study.generation) {
+    serialized = await addCrossReferenceDetailsToExplanation(await addVerseTextToStrongReferences(study));
+  }
   serialized.wordStudies = serialized.wordStudies.map(withOriginalStudyHeadword);
 
   if (target.toLowerCase() !== "en") {
@@ -1051,7 +1072,7 @@ export const getVerseExplanation = async (data) => {
         applicationText: pa.applicationText,
       })),
       crossReferences: serialized.crossReferences.map((cr) => ({
-        referenceText: cr.referenceText,
+        ...(!reader.id && { referenceText: cr.referenceText }),
         commentary: cr.commentary,
       })),
       themes: serialized.themes.map((t) => ({
@@ -1089,7 +1110,7 @@ export const getVerseExplanation = async (data) => {
   return {
     status: 200,
     message: "Verse explanation fetched successfully",
-    data: serialized,
+    data: withLegacyVerseExplanationFields(serialized),
   };
 };
 
@@ -1352,7 +1373,6 @@ export const addVerseExplanation = async (data, userId) => {
         cache.del("bible", verseExplanationCacheKey(ref.bookName, ref.chapter, ref.verseNumber)),
         cache.del("verse-resources", key),
         cache.del("verse-resources-counts", key),
-        invalidateVerseExplanationCache(ref.bookName, Number(ref.chapter), Number(ref.verseNumber)),
       ]).flat(),
     ]);
 
@@ -1536,6 +1556,7 @@ export const getAllVersesExplanation = async (data = {}, { publicList = false, c
     includeSource: !publicList && !compactList && Boolean(data.includeSource),
     publicList,
     compactList,
+    nkjvPreview: compactList && hasNkjv(),
     listPreview: compactList || data.listPreview === true,
     cursorPagination,
     cursor,
@@ -1561,6 +1582,7 @@ async function loadVerseExplanationPage(options) {
         ? [
             { bookName: { contains: q, mode: "insensitive" } },
             { bibleVersion: { contains: q, mode: "insensitive" } },
+            ...(options.nkjvPreview && isNkjv(q) ? [{ bibleVersion: { in: ["BSB", "Berean"] } }] : []),
             { exegesis: { explanationText: { contains: q, mode: "insensitive" } } },
           ]
         : []),
@@ -1628,7 +1650,13 @@ async function loadVerseExplanationPage(options) {
       nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
     }),
   });
-  return localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList });
+  const result = await localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList });
+  if (options.nkjvPreview) {
+    for (const item of result.data.explanations) {
+      item.nkjvPreview = /^(BSB|Berean)$/i.test(item.bibleVersion);
+    }
+  }
+  return result;
 }
 
 function compareExplanationRows(a, b) {
@@ -1943,6 +1971,7 @@ export const getVerseByDate = async (data) => {
       learnMore,
     },
   };
+  verseByDateResult.data = await readerEdition(data.bibleVersion, getVerses).daily(verseByDateResult.data);
   const finalResult =
     lang !== "en"
       ? {
@@ -2060,12 +2089,14 @@ export const getTodaysVerse = async (data = {}) => {
       learnMore: dvLearnMore,
     },
   };
+  const dailyReader = readerEdition(data.bibleVersion, getVerses);
+  todaysVerseResult.data = await dailyReader.daily(todaysVerseResult.data);
   const normLang = String(lang || "en")
     .trim()
     .toLowerCase();
   if (normLang === "en") return todaysVerseResult;
 
-  const translationKey = `todays-verse:v12:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-verse:v12:translated:${normLang}:${dailyReader.id}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: todaysVerseResult,
@@ -2106,7 +2137,7 @@ export const getDailyVerseByRef = async (data) => {
     return { status: 404, message: "No daily verse found for this reference" };
   }
 
-  const dv = serializeBigInt(base);
+  const dv = await readerEdition(data.bibleVersion, getVerses).daily(serializeBigInt(base));
   const result = {
     status: 200,
     message: "Daily verse found",
@@ -2149,7 +2180,8 @@ export const getTodaysDevotion = async (data = {}) => {
   if (!base)
     return { status: 404, message: "No daily devotion found for today" };
 
-  const dv = serializeBigInt(shapeDailyDevotion(base));
+  const dailyReader = readerEdition(data.bibleVersion, getVerses);
+  const dv = await dailyReader.daily(serializeBigInt(shapeDailyDevotion(base)));
   const result = {
     status: 200,
     message: "Today's devotion fetched successfully",
@@ -2160,7 +2192,7 @@ export const getTodaysDevotion = async (data = {}) => {
     .toLowerCase();
   if (normLang === "en") return result;
 
-  const translationKey = `todays-devotion:v12:translated:${normLang}:${dailyTranslationSourceKey(dv)}`;
+  const translationKey = `todays-devotion:v12:translated:${normLang}:${dailyReader.id}:${dailyTranslationSourceKey(dv)}`;
   return getCachedDailyTranslationOrWarm({
     cacheKey: translationKey,
     sourceResult: result,
@@ -2204,7 +2236,7 @@ export const getDevotionByDate = async (data) => {
   if (!base)
     return { status: 404, message: "No devotion found for the given date" };
 
-  const dv = serializeBigInt(shapeDailyDevotion(base));
+  const dv = await readerEdition(data.bibleVersion, getVerses).daily(serializeBigInt(shapeDailyDevotion(base)));
   const result = {
     status: 200,
     message: "Devotion fetched successfully",
@@ -2716,8 +2748,6 @@ export const deleteVerseExplanation = async (data, userId) => {
   });
   await invalidateVerseExplanationLists();
   if (existing) {
-    const chapterNumber = Number(existing.chapter);
-    const verseNumber = Number(existing.verseNumber);
     await Promise.all([
       cache.del(
         "bible",
@@ -2734,11 +2764,6 @@ export const deleteVerseExplanation = async (data, userId) => {
       cache.del(
         "verse-resources-counts",
         `${existing.bookName}:${existing.chapter}:${existing.verseNumber}`,
-      ),
-      invalidateVerseExplanationCache(
-        existing.bookName,
-        chapterNumber,
-        verseNumber,
       ),
     ]);
   }

@@ -12,8 +12,10 @@ export const readerRequestSchema = z.object({
   kind: z.enum(['book-overview', 'book-introduction', 'book-headings', 'daily-verse', 'daily-devotion', 'daily-exegesis', 'verse-explanation', 'verse-resources', 'strongs-entry']),
   language: z.enum('en es fr ar de pt hi bn ta te mr gu kn ml pa ur sw it el ru ne fil as doi kok mai mni or sa sat sd id ja ko zh pl ro uk tr'.split(' ')),
   scope: z.enum(['commentaries', 'crossrefs', 'wordStudies', 'dictionary', 'interlinear', 'topics']).optional(),
+  verseAction: z.enum(['explain', 'strongs', 'background']).optional(),
   params: z.object({ bookName: z.enum([...Object.keys(BIBLE_BOOK_NAMES.en), 'Psalm']).optional(),
     chapter: z.number().int().min(1).max(150).optional(), verseNumber: z.number().int().min(1).max(176).optional(),
+    bibleVersion: z.string().trim().min(1).max(100).regex(/^[\w .-]+$/).optional(),
     id: z.string().regex(/^\d{1,19}$/).optional(),
     strongsId: strongsIdSchema.optional() }).strict().default({}),
 }).strict().superRefine((value, ctx) => {
@@ -22,7 +24,9 @@ export const readerRequestSchema = z.object({
   if (value.kind === 'strongs-entry' && !value.params.strongsId) ctx.addIssue({ code: 'custom', message: 'Strongs ID is required' });
   if (value.params.strongsId && value.kind !== 'strongs-entry') ctx.addIssue({ code: 'custom', message: 'Strongs ID is only supported for entries' });
   if (value.scope && value.kind !== 'verse-resources') ctx.addIssue({ code: 'custom', message: 'Scope is only supported for resources' });
+  if (value.verseAction && value.kind !== 'verse-explanation') ctx.addIssue({ code: 'custom', message: 'Verse action is only supported for verse explanations' });
   if (value.params.id && value.kind !== 'daily-exegesis') ctx.addIssue({ code: 'custom', message: 'ID is only supported for exegesis' });
+  if (value.params.bibleVersion && !['verse-explanation', 'strongs-entry', 'verse-resources', 'daily-verse', 'daily-devotion'].includes(value.kind)) ctx.addIssue({ code: 'custom', message: 'Edition unsupported for this content' });
 });
 
 const active = new Map();

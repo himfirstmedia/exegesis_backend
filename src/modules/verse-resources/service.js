@@ -3,6 +3,9 @@ import { changedFields } from '../../utils/rowPatch.js';
 import { prisma } from '../../config/db.js';
 import { cache } from '../../services/cacheService.js';
 import { getVerse, getCatalog } from '../bible-translations/service.js';
+import { readerEdition, editionId } from '../bible/readerEdition.js';
+import { generateNkjvStudy } from '../ai/service.js';
+import { getVerses } from '../bible-translations/service.js';
 import { normalizeLanguage, translateMany, translateResult } from '../../utils/translator.js';
 import { localizeBookNames } from '../../utils/localizedBookNames.js';
 import { withWordStudyGloss, withWordStudyDisplay, translatedWordStudyGloss } from '../strongs/surfaceText.js';
@@ -132,7 +135,7 @@ async function getExplanationRecord(bookName, chapter, verseNumber) {
  * Tagging exists for whichever translations have been imported, so this keeps
  * the most completely tagged one rather than filtering by a fixed id.
  */
-async function getVerseWordEntries(bookName, chapter, verseNumber) {
+async function getVerseWordEntries(bookName, chapter, verseNumber, edition) {
   try {
     const rows = await prisma.verseWord.findMany({
       where: { bookName, chapter: BigInt(chapter), verse: BigInt(verseNumber) },
@@ -152,6 +155,7 @@ async function getVerseWordEntries(bookName, chapter, verseNumber) {
         },
       },
     });
+    if (edition) return rows.filter(row => editionId(row.translation) === edition);
     if (rows.length === 0) return [];
 
     // Prefer the translation with the most tagged words for this verse.
@@ -381,7 +385,20 @@ async function resolveReferenceContext(entries, translation, radius = DEFAULT_CO
   });
 }
 
-async function buildCrossReferencesSection(explanation, resource, radius) {
+async function buildCrossReferencesSection(explanation, resource, radius, reader) {
+  const resolve = async (entries, original) => {
+    if (!reader?.id) return resolveReferenceContext(entries, original, radius);
+    return Promise.all(entries.map(async item => {
+      const contextVerses = [];
+      const focus = Number(item.verse);
+      for (let verse = Math.max(1, focus - radius); verse <= Math.min(176, focus + radius); verse++) {
+        const text = await reader.passage({ ...item, verseNumber: verse, verseEnd: null });
+        if (text) contextVerses.push({ verse, text, isFocus: verse === focus });
+      }
+      const text = await reader.passage(item);
+      return { ...item, translation: reader.id, text, verseText: text, contextVerses };
+    }));
+  };
   const normalized = (explanation?.crossReferences || []).map((row) => ({
     ref: `${row.bookName} ${toNumber(row.chapter)}:${toNumber(row.verseNumber)}`,
     bookName: row.bookName,
@@ -393,7 +410,7 @@ async function buildCrossReferencesSection(explanation, resource, radius) {
   }));
 
   if (normalized.length > 0) {
-    return resolveReferenceContext(normalized, explanation?.bibleVersion, radius);
+    return resolve(normalized, explanation?.bibleVersion);
   }
 
   // Fallback to the flat JSON column used by the legacy resource editor. These
@@ -413,7 +430,7 @@ async function buildCrossReferencesSection(explanation, resource, radius) {
     };
   });
 
-  return resolveReferenceContext(legacy, resource?.bibleVersion, radius);
+  return resolve(legacy, resource?.bibleVersion);
 }
 
 function buildWordStudiesSection(explanation, resource) {
@@ -561,7 +578,7 @@ async function buildSection(section, source, options = {}) {
     case 'commentaries':
       return buildCommentariesSection(resource);
     case 'crossReferences':
-      return buildCrossReferencesSection(explanation, resource, options.contextRadius);
+      return buildCrossReferencesSection(explanation, resource, options.contextRadius, options.reader);
     case 'wordStudies':
       return buildWordStudiesSection(explanation, resource);
     case 'dictionary':
@@ -570,8 +587,11 @@ async function buildSection(section, source, options = {}) {
       return buildInterlinearSection(verseWords, resource);
     case 'topics':
       return buildTopicsSection(explanation, resource);
-    case 'verseReferences':
-      return buildVerseReferencesSection(verseWords);
+    case 'verseReferences': {
+      const rows = buildVerseReferencesSection(verseWords);
+      if (!options.reader?.id) return rows;
+      return Promise.all(rows.map(row => options.reader.citation({ ...row, strongsId: row.strongs })));
+    }
     case 'studyTools':
       return buildStudyToolsSection(studyTools);
     default:
@@ -616,7 +636,7 @@ export async function translateResourceData(resource, lang) {
   });
   resource.crossReferences?.forEach((item) => {
     addReference(item);
-    addText(item.text, value => { item.text = value; });
+    if (!resource.bibleVersion) addText(item.text, value => { item.text = value; });
     addText(item.commentary, value => { item.commentary = value; });
   });
   resource.wordStudies?.forEach((item) => {
@@ -696,11 +716,32 @@ export const getVerseResources = async (data) => {
       return { status: 400, message: 'bookName, chapter, and verseNumber are required' };
     }
 
-    const source = await getSourceBundle(bookName, chapter, verseNumber);
+    const reader = readerEdition(data.bibleVersion);
+    const source = { ...await getSourceBundle(bookName, chapter, verseNumber) };
+    if (reader.id && source.verseWords?.length && editionId(source.verseWords[0].translation) !== reader.id) {
+      source.verseWords = await getVerseWordEntries(bookName, chapter, verseNumber, reader.id);
+    }
+    if (reader.id === 'NKJV' && source.explanation && editionId(source.explanation.bibleVersion) === 'Berean' &&
+        (!section || ['explanation', 'wordStudies', 'crossReferences'].includes(section))) {
+      const record = source.explanation;
+      source.explanation = await generateNkjvStudy({ ...record,
+        takeaways: parseTakeaways(record.studyMetadata?.takeaways) }, getVerses);
+    }
+    if (reader.id && source.resource && reader.id !== editionId(source.resource.bibleVersion || 'BSB')) {
+      source.resource = { ...source.resource, interlinearWords: [] };
+    }
+    if (reader.id && source.explanation && reader.id !== editionId(source.explanation.bibleVersion) &&
+        (!section || section === 'wordStudies')) {
+      const record = source.explanation;
+      source.explanation = { ...record, wordStudies: await Promise.all((record.wordStudies || []).map(
+        row => reader.word(row, record, row.strongsId),
+      )) };
+    }
     const resource = source.resource;
 
     const payload = {
       id: resource ? Number(resource.id) : 0,
+      ...(reader.id && { bibleVersion: reader.id, sourceBibleVersion: source.explanation?.sourceBibleVersion || source.explanation?.bibleVersion }),
       bookName,
       chapter: Number(chapter),
       verseStart: Number(resource?.verseStart ?? verseNumber),
@@ -717,7 +758,7 @@ export const getVerseResources = async (data) => {
     // which keeps the existing clients (RN app, admin tooling) working.
     const requested = section ? [section] : RESOURCE_SECTIONS;
     for (const id of requested) {
-      const value = await buildSection(id, source, { contextRadius });
+      const value = await buildSection(id, source, { contextRadius, reader });
       if (value === undefined) continue;
       payload[SECTION_KEYS[id]] = value;
       if (id === 'topics') {

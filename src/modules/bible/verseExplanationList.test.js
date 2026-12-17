@@ -7,6 +7,8 @@ jest.mock("../../config/db.js", () => ({
 }));
 jest.mock("../../modules/bible-translations/service.js", () => ({
   getVerse: jest.fn(),
+  getVerses: jest.fn(),
+  hasNkjv: jest.fn(),
 }));
 jest.mock("../../services/cacheService.js", () => ({
   cache: { get: jest.fn(), set: jest.fn(), del: jest.fn(), getOrSet: jest.fn() },
@@ -29,6 +31,7 @@ jest.mock("./dailyContentTranslation.js", () => ({
 import { getAllVersesExplanation, getVerseExplanation, getVerseExplanationForEdit } from "./service.js";
 import { prisma } from "../../config/db.js";
 import { cache } from "../../services/cacheService.js";
+import { getVerses, hasNkjv } from "../bible-translations/service.js";
 import { translateMany } from "../../utils/translator.js";
 import { invalidateVerseExplanationLists } from "./verseExplanationListCache.js";
 
@@ -62,10 +65,47 @@ test("looks up editable content by exact reference without translating it", asyn
   expect(translateMany).not.toHaveBeenCalled();
 });
 
+test("NKJV reads share the hydrated source without changing subsequent BSB or editor reads", async () => {
+  const source = { ...record(), bibleVersion: "BSB", wordStudies: [], themes: [], practicalApps: [],
+    crossReferences: [], studyMetadata: { takeaways: '["Trust the promise.\\nFurther discussion."]' } };
+  const params = { bookName: "John", chapter: 3, verseNumber: 16 };
+  cache.getOrSet.mockResolvedValueOnce(source).mockResolvedValueOnce(source).mockResolvedValueOnce(source);
+  hasNkjv.mockReturnValueOnce(false).mockReturnValueOnce(true);
+  const request = { ...params, bibleVersion: "NKJV" };
+  expect((await getVerseExplanation(request)).status).toBe(503);
+  expect(getVerses).not.toHaveBeenCalled();
+  getVerses.mockImplementation(async version => ({ verses: [{ verseNumber: 16, text: `${version} text` }] }));
+  const result = await getVerseExplanation(request);
+  expect(result.data).toMatchObject({ bibleVersion: "NKJV", verseText: "NKJV text", takeaways: ["Trust the promise."],
+    studyMetadata: { takeaways: ["Trust the promise."] }, generation: { sourceVersion: "BSB" } });
+  const original = await getVerseExplanation(params);
+  prisma.verseExplanation.findUnique.mockResolvedValueOnce(source);
+  const editor = await getVerseExplanationForEdit(request);
+  for (const response of [original, editor]) {
+    expect(response.data.bibleVersion).toBe("BSB");
+    expect(response.data.takeaways).toEqual(["Trust the promise.\nFurther discussion."]);
+    expect(response.data.generation).toBeUndefined();
+  }
+});
+
+test("requires NKJV Scripture even for a study already stored as NKJV", async () => {
+  const request = { bookName: "John", chapter: 3, verseNumber: 16, bibleVersion: "NKJV" };
+  cache.getOrSet.mockResolvedValueOnce({ ...record(), bibleVersion: "NKJV" }).mockResolvedValueOnce(null);
+  hasNkjv.mockReturnValueOnce(false);
+  getVerses.mockClear();
+  expect((await getVerseExplanation(request)).status).toBe(503);
+  expect((await getVerseExplanation(request)).status).toBe(404);
+  expect(getVerses).not.toHaveBeenCalled();
+});
+
 test("returns localized surface text with its transliteration, canonical heading and Strong’s IDs", async () => {
   const headings = ["Handful – Mela", "Rest –Nachath", "Rest– Nachath", "Rest–Nachath", "Pursuit — Ra'yown", "λόγος"];
+  // Use matching dictionary entries: a missing link triggers headword
+  // completion, and H5183 is not the ID of either pursuit or λόγος.
+  const entries = [["H4393", "מְלֹא"], ...Array(3).fill(["H5183", "נַחַת"]), ["H7475", "רַעְיוֹן"], ["G3056", "λόγος"]];
   const rows = headings.map((surfaceText, index) => ({
-    surfaceText, strongsId: index === 0 ? "H4393" : "H5183",
+    surfaceText, strongsId: entries[index][0],
+    strongs: { strongsId: entries[index][0], originalWord: entries[index][1] },
     customDefinition: "A word in Ecclesiastes.",
   }));
   cache.getOrSet.mockResolvedValueOnce({ ...record(), wordStudies: rows, practicalApps: [], crossReferences: [], themes: [] });

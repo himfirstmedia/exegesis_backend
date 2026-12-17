@@ -1,0 +1,5 @@
+export const functional = /^(a|an|the|this|that|these|those|it|its|in|at|on|by|to|of|for|from|with|as|and|but|or|was|is|be|been|being|were|are|am|he|him|she|his|her|hers|them|their|they|you|your|yours|my|mine|me|we|our|us|i|not|no|all|any|every|more|then|now|other|surely|who|which|what|whom|whose|will|would|shall|should|could|can|do|does|did|have|had|has|there|so|if|also|when|than|may|might)$/;
+export const negative = word => /^(?:not|no|never|none|nothing|nobody|neither|nor|without|cannot|.*n't)$/.test(word);
+export const incomplete = /^(?:of|for|by|at|and|but|the|a|an|to|from|with|in|on)$/;
+// Inflection-compatible forms only; commands and quoted idioms require separate handling.
+export const prosePattern = /\b(an?\s+)?(expanse|crafty|formless|kindred|robe|jar|household|livestock|eternal|sky|citadels|brothers|foreigner|foreigners|banquet|shackles|seashore|descendants|offspring|sacred|arrogant|scattered|wickedness|flock|scroll|lambs|garment|garments|burial site|hill country|steadfast love|loving devotion)\b/gi;

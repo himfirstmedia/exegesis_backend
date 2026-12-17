@@ -246,6 +246,7 @@ const translateRecord = async (
   const translated = { ...item };
   const entries = [];
   fields.forEach((field) => {
+    if (item.sourceBibleVersion && (field === "text" || field === "verseText")) return;
     addText(entries, translated[field], (value) => {
       translated[field] = value;
     });

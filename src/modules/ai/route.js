@@ -1,10 +1,20 @@
 import { Router } from "express";
-import { explain, generatePrompt } from "./controller.js";
+import { z } from "zod";
+import { getVerseExplanation } from "../bible/controller.js";
 import { validate } from "../../middlewares/validate.middleware.js";
-import { authenticate } from "../../middlewares/auth.middleware.js";
-import { explainSchema, generatePromptSchema } from "./validation.js";
 
 const router = Router();
-router.post("/explain", validate(explainSchema), explain);
-router.post("/generate-prompt", validate(generatePromptSchema), generatePrompt); //ai route for generating prompt
+const request = z.object({
+  book: z.string().trim().min(1).max(64),
+  chapter: z.number().int().min(1).max(150),
+  verse: z.number().int().min(1).max(176),
+  bibleVersion: z.enum(['NKJV', 'BSB', 'Berean']).default('NKJV'),
+  lang: z.string().max(10).default('en'),
+});
+
+router.post("/explain", validate(request), (req, res) => {
+  const { book, chapter, verse, bibleVersion, lang } = req.body;
+  req.body = { bookName: book, chapter, verseNumber: verse, bibleVersion, lang };
+  return getVerseExplanation(req, res);
+});
 export default router;

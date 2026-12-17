@@ -73,6 +73,15 @@ it('returns a normal HTTP error before opening a stream when source lookup fails
   expect(translateText).not.toHaveBeenCalled();
 });
 
+it('accepts only known verse actions on verse explanation requests', () => {
+  const request = { kind: 'verse-explanation', language: 'en', params: { bookName: 'Genesis', chapter: 1, verseNumber: 25, bibleVersion: 'NKJV' } };
+  for (const verseAction of ['explain', 'strongs', 'background']) {
+    expect(readerRequestSchema.parse({ ...request, verseAction }).verseAction).toBe(verseAction);
+  }
+  expect(readerRequestSchema.safeParse({ ...request, verseAction: 'all' }).success).toBe(false);
+  expect(readerRequestSchema.safeParse({ ...request, kind: 'verse-resources', verseAction: 'explain' }).success).toBe(false);
+});
+
 it('charges server-owned source characters before invoking a translation provider', async () => {
   const previous = process.env.TRANSLATION_RATE_LIMIT_CHARACTERS;
   process.env.TRANSLATION_RATE_LIMIT_CHARACTERS = '1';

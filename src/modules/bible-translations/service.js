@@ -230,6 +230,8 @@ const buildCatalog = () => {
 };
 
 buildCatalog();
+// An explanation must never present a legacy translation alias as NKJV.
+export const hasNkjv = () => _catalogById.has('NKJV');
 
 /** Backwards-compatible SHORT_IDS: a proxy that lazily looks up the dynamic
  *  catalog. Reads like a normal object, but reflects all 1,048 discovered

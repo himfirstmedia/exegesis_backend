@@ -7,6 +7,7 @@ import { prisma } from '../../config/db.js';
 import { serializeBigInt } from '../../utils/helpers.js';
 import { BIBLE_BOOK_NAMES } from '../bible/bookNames.js';
 import { splitSurfaceText, withWordStudyGloss, withStrongsGloss } from '../strongs/surfaceText.js';
+import { verseActionSource } from './verseActions.js';
 
 export { splitSurfaceText };
 
@@ -50,7 +51,7 @@ const resourceScopes = { commentaries: 'commentaries', crossrefs: 'crossReferenc
 const resourceSections = { commentaries: 'commentaries', crossrefs: 'crossReferences',
   wordStudies: 'wordStudies', dictionary: 'dictionary', interlinear: 'interlinear', topics: 'topics' };
 
-export async function loadReaderSource({ kind, params = {}, scope }) {
+export async function loadReaderSource({ kind, params = {}, scope, verseAction }) {
   const input = { ...params, lang: 'en' };
   let result; let fields; let atomicFields = ['title'];
   switch (kind) {
@@ -68,7 +69,8 @@ export async function loadReaderSource({ kind, params = {}, scope }) {
     case 'daily-devotion':
       result = await bible.getTodaysDevotion(input);
       if (result.data) result = { ...result, data: withWordStudies(result.data) };
-      fields = dailyDevotion; atomicFields = ['title']; break;
+      fields = result.data?.verseText ? ['verseText', ...dailyDevotion] : dailyDevotion;
+      atomicFields = ['title']; break;
     case 'daily-exegesis':
       if (params.id) {
         const record = await prisma.dailyExegesis.findFirst({ where: { id: BigInt(params.id), isPublished: true } });
@@ -77,16 +79,25 @@ export async function loadReaderSource({ kind, params = {}, scope }) {
       fields = ['title', 'introduction', 'contextSummary', 'teachingBody', 'application', 'prayer']; break;
     case 'verse-explanation':
       result = await bible.getVerseExplanation(input);
+      if (verseAction) {
+        if (result.status === 200 && result.data) return verseActionSource(result.data, verseAction);
+        break;
+      }
       if (result.data) result = { ...result, data: withWordStudies(result.data) };
       fields = ['exegesis', 'studyMetadata', 'wordStudies', 'practicalApps', 'crossReferences', 'themes'];
+      if (result.data?.verseText) fields.unshift('verseText');
       // Older records may only carry the flattened explanation/application
       // columns. Include them only when the rich exegesis row is absent so a
       // field is never translated twice.
       if (!result.data?.exegesis) fields.push('explanation', 'application', 'learnMore');
       break;
     case 'strongs-entry':
-      result = await strongs.getStrongsEntry(String(params.strongsId || '').toUpperCase(), 'en');
-      if (result.data) result = { ...result, data: withStrongsGloss(serializeBigInt(result.data)) };
+      result = await strongs.getStrongsEntry(String(params.strongsId || '').toUpperCase(), 'en',
+        ...(params.bibleVersion ? [{ translation: params.bibleVersion }] : []));
+      if (result.data) result = { ...result, data: {
+        ...withStrongsGloss(serializeBigInt(result.data)),
+        ...(params.bibleVersion && { bibleVersion: params.bibleVersion }),
+      } };
       fields = ['shortDefinition', 'fullDefinition', 'adminExplanation', 'crossReferences',
         'contextualStudies', 'verseReferences', 'partOfSpeech', 'grammaticalCase',
         'gender', 'number']; break;

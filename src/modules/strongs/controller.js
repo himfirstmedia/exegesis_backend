@@ -6,13 +6,13 @@ import { NotFoundError, ValidationError } from '../../utils/AppError.js';
 export const getStrongsEntry = asyncHandler(async (req, res) => {
   const { strongsId } = req.params;
   const { lang, bookName, chapter, verse, studyOffset } = req.query;
-  const result = await strongsService.getStrongsEntry(strongsId, lang, { bookName, chapter, verse, studyOffset });
+  const result = await strongsService.getStrongsEntry(strongsId, lang, { bookName, chapter, verse, studyOffset, translation: req.query.translation });
   res.json(formatApiResponse(result));
 });
 
 export const searchStrongs = asyncHandler(async (req, res) => {
   const { q, limit, offset, language, lang } = req.query;
-  const result = await strongsService.searchStrongs(q || '', parseInt(limit) || 2, parseInt(offset) || 0, lang, language);
+  const result = await strongsService.searchStrongs(q || '', parseInt(limit) || 2, parseInt(offset) || 0, lang, language, req.query.translation);
   res.json(formatApiResponse(result));
 });
 
@@ -35,13 +35,13 @@ export const getBookWords = asyncHandler(async (req, res) => {
     throw new ValidationError('bookName is required');
   }
   const { limit, offset, lang, language, view, q, chapter, verse } = req.query;
-  const result = await strongsService.getBookWords(bookName, parseInt(limit) || (view ? 6 : 4), parseInt(offset) || 0, lang, language, view, { q, chapter, verse });
+  const result = await strongsService.getBookWords(bookName, parseInt(limit) || (view ? 6 : 4), parseInt(offset) || 0, lang, language, view, { q, chapter, verse, translation: req.query.translation });
   res.json(formatApiResponse(result));
 });
 
 export const getRandomWords = asyncHandler(async (req, res) => {
   const { limit, lang, language, view } = req.query;
-  const result = await strongsService.getRandomWords(parseInt(limit) || (view === 'preview' ? 6 : 4), lang, language, view);
+  const result = await strongsService.getRandomWords(parseInt(limit) || (view === 'preview' ? 6 : 4), lang, language, view, req.query.translation);
   res.json(formatApiResponse(result));
 });
 
@@ -108,7 +108,7 @@ export const adminGetVerseUniqueWords = asyncHandler(async (req, res) => {
   if (!bookName) {
     throw new ValidationError('bookName is required');
   }
-  const result = await strongsService.getVerseUniqueWords(bookName, chapter || 0, verse || 0, translation || 'BSB', page || 0, pageSize || 50);
+  const result = await strongsService.getVerseUniqueWords(bookName, chapter || 0, verse || 0, translation || 'BSB', page || 0, pageSize || 50, undefined, false);
   res.json(formatApiResponse(result));
 });
 
@@ -198,6 +198,6 @@ export const adminGetVerseWords = asyncHandler(async (req, res) => {
   if (!bookName || !chapter) {
     throw new ValidationError('bookName and chapter are required');
   }
-  const result = await strongsService.getVerseWords(bookName, chapter, verse || null, translation || 'Berean');
+  const result = await strongsService.getVerseWords(bookName, chapter, verse || null, translation || 'Berean', undefined, false);
   res.json(formatApiResponse(result));
 });

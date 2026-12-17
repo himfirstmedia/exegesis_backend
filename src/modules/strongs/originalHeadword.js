@@ -44,7 +44,15 @@ export function withOriginalStudyHeadword(item) {
   if (!word || typeof word !== 'object' || Array.isArray(word)) return word;
   const authored = item.surfaceTextOriginal || word.surfaceTextOriginal;
   const [id, ...otherIds] = parseStrongsIds(strongsText(word));
-  if (!id || otherIds.length || !lexicon[id]) return word;
+  if (otherIds.length) {
+    // Display linked lemmas individually, never reconstruct a phrase from ID order.
+    const linkedHeadwords = [id, ...otherIds].flatMap(key => {
+      const pair = lexicon[key];
+      return pair ? [`${pair[0]} (${pair[1]})`] : [];
+    });
+    return linkedHeadwords.length ? { ...word, linkedHeadwords } : word;
+  }
+  if (!id || !lexicon[id]) return word;
   const script = scripts[languageFor(id)];
   if (script.test(authored ?? '') || script.test(word.strongs?.originalWord ?? '')) return word;
 

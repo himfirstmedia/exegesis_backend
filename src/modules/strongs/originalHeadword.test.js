@@ -33,7 +33,9 @@ it('adds original script to single-ID verse notes without fabricating a dictiona
   expect(withOriginalStudyHeadword(word)).toMatchObject({
     ...word, surfaceTextGloss: 'Praise', surfaceTextOriginal: 'יָדָה (yadah)',
   });
-  expect(withOriginalStudyHeadword({ ...word, strongsIds: ['H3034', 'H1288'] }).surfaceTextOriginal).toBe('yadah');
+  const phrase = withOriginalStudyHeadword({ ...word, strongsIds: ['H3034', 'H1288'] });
+  expect(phrase.surfaceTextOriginal).toBe('yadah');
+  expect(phrase.linkedHeadwords).toEqual([expect.stringMatching(/\p{Script=Hebrew}/u), expect.stringMatching(/\p{Script=Hebrew}/u)]);
   expect(withOriginalStudyHeadword({ ...word, surfaceText: 'Praise — יָדָה (yadah)' }).surfaceTextOriginal)
     .toBe('יָדָה (yadah)');
 });
