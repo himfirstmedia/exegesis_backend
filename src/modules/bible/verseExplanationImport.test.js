@@ -321,6 +321,24 @@ test('accepts parenthesized IDs, language labels, and inline word-study definiti
   expect(entry.wordStudies[2].customDefinition).toContain('Word Study Insight');
 });
 
+test('imports inline word-study definitions and cross-reference quotations from numbered lists', () => {
+  const text = document()
+    .replace('Named (H7121 – Qara)\nMeaning: To call or name.', [
+      '- People – בֵּן, Ben, Strong’s H1121: Son or descendant.',
+      '* Known –, Yeda Strong’s H3046: To know.',
+    ].join('\n'))
+    .replace('Psalm 115:3 (BSB)\nOur God', '1. Psalm 115:3 BSB Our God');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toMatchObject([
+    { surfaceText: 'People - Ben', strongsId: 'H1121', customDefinition: 'בֵּן\nSon or descendant.' },
+    { surfaceText: 'Known - Yeda', strongsId: 'H3046', customDefinition: expect.stringContaining('To know.') },
+  ]);
+  expect(entry.crossReferences[0]).toMatchObject({
+    bookName: 'Psalms', chapter: 115, verseNumber: 3,
+    referenceText: 'Our God is in heaven; He does as He pleases.', commentary: 'God is sovereign.',
+  });
+});
+
 test('accepts a descriptive suffix after a cross-reference heading', () => {
   const text = document().replace('Psalm 115:3 (BSB)', 'Psalm 115:3 (BSB) – God’s Sovereign Rule');
   const [entry] = parseExplanationDocument(text, { isVerse });

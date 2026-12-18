@@ -162,6 +162,7 @@ const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s
 // A comma note or a labeled definition may follow the Strong's ID on the same line.
 const originalLanguageNote = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*[-–—]\s*${strongsLabel}\s+(${strongIdList})(?:\s*,\s*(.+)|\s+(Meaning:\s*\S.*))$`, 'i');
 const originalLanguageInline = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(?:(Hebrew|Greek)\s*:\s*)?(.+?)\s*\(([^()]+)\)\s*,\s*${strongsLabel}\s+(${strongIdList})(?:\s*:\s*(.*))?$`, 'i');
+const commaWordDefinition = new RegExp(String.raw`^(.+?)\s+[-–—]\s*,?\s*([^:]+?)(?:,\s*|\s+)${strongsLabel}\s+(${strongIdList})\s*:\s*(\S.*)$`, 'i');
 const surfaceTransliterationId = new RegExp(String.raw`^([^-–—]+?)(?:\s*[-–—]\s*|\s+)\(?${strongsLabel}\s+(${strongIdList})\)?\s*=?\s*$`, 'i');
 const transliterationThenId = new RegExp(String.raw`^([^,]+?)\s+[-–—]\s+${strongsLabel}\s+(${strongIdList})$`, 'i');
 const contextualNote = /^(.+?)\s+[-–—]\s+((?:though\s+)?not represented by a single (?:Hebrew|Greek) word\b.*)$/i;
@@ -270,6 +271,15 @@ function wordHeading(title) {
       : /[\u0370-\u03FF]/.test(original) ? 'Greek' : null);
     return [surface, ids, transliteration.trim(), script ? `${script}: ${original.trim()}` : original.trim(),
       inline?.trim()];
+  }
+  const commaDefinition = commaWordDefinition.exec(name);
+  if (commaDefinition) {
+    const [, surface, spelling, ids, definition] = commaDefinition;
+    const [first, ...rest] = spelling.split(',');
+    if (rest.length && /[\p{Script=Hebrew}\p{Script=Greek}]/u.test(first)) {
+      return [surface, ids, rest.join(',').trim(), first.trim(), definition];
+    }
+    return [surface, ids, spelling.trim(), undefined, definition];
   }
   const surfaceTransliteration = surfaceTransliterationId.exec(name);
   if (surfaceTransliteration) {
@@ -409,9 +419,10 @@ function parseEntry(reference, lines, isVerse) {
   const inheritedEdition = positions[12] !== null && Boolean(crossReferenceSection.exec(lines[positions[12]].trim())?.[1]);
   // An unlabeled cross reference inherits the explicitly declared study edition.
   // A list marker ("2. ") is separate from a numbered book name ("2 Samuel").
-  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(${bsbSuffixLoose})?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
+  const crossHeading = new RegExp(`^(?:[.*•●-][ \\t]*|${numberedItem})?\\*{0,2}(${crossPassage})(?:(${bsbSuffixLoose})(?:[ \\t]+(?![-–—*])([^\\r\\n]+))?)?(?:[ \\t]*\\*{0,2})?(?:[ \\t]+[-–—](?:[ \\t]*\\*{0,2}[^\\r\\n]+)?)?$`, 'gimu');
   const crossReferences = positions[12] === null || !fields.crossReferences.trim() ? [] : labeledItems(fields.crossReferences, crossHeading,
-    ([, heading, edition], body) => {
+    ([, heading, edition, inlineQuote], body) => {
+      if (inlineQuote) body = `${inlineQuote.trim()}\n${body}`;
       const label = `${heading}${edition ?? ''}`;
       const stripEdition = text => text.replace(/^(?:BSB|Berean Standard Bible):[ \t]*/i, '').trim();
       // The commentary label may itself be a bullet ("* Explanation:") or
