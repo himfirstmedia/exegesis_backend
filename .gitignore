@@ -11,7 +11,7 @@ node_modules
 /.secrets/
 
 # NKJV is supplied separately from the redistributable translations.
-/src/modules/bible-translations/Holy-Bible-XML-Format/EnglishNKJBible.xml
+# /src/modules/bible-translations/Holy-Bible-XML-Format/EnglishNKJBible.xml
 
 /src/generated/prisma
 .yarn.lock
