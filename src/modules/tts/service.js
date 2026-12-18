@@ -294,8 +294,8 @@ const EDGE_VOICES = [
   edgeVoice("Xiaoxiao (Female)", "zh-CN-XiaoxiaoNeural", "zh"),
   edgeVoice("Keita (Male)", "ja-JP-KeitaNeural", "ja"),
   edgeVoice("Nanami (Female)", "ja-JP-NanamiNeural", "ja"),
-  edgeVoice("InJoon (Male)", "ko-KR-InJoonNeural", "ko"),
-  edgeVoice("SunHi (Female)", "ko-KR-SunHiNeural", "ko"),
+  edgeVoice("인준 (Male)", "ko-KR-InJoonNeural", "ko"),
+  edgeVoice("선희 (Female)", "ko-KR-SunHiNeural", "ko"),
   edgeVoice("Ardi (Male)", "id-ID-ArdiNeural", "id"),
   edgeVoice("Gadis (Female)", "id-ID-GadisNeural", "id"),
   edgeVoice("Ahmet (Male)", "tr-TR-AhmetNeural", "tr"),
@@ -1025,7 +1025,17 @@ export const getStatus = () => ({
   elevenLabsEnabled: false,
 });
 
-export const getVoices = async () => {
+export const getVoices = async (language) => {
+  if (typeof language !== 'string' || !language.trim()) return getProviderVoices();
+  const primary = language.trim().toLowerCase().split(/[-_]/)[0];
+  const edge = EDGE_VOICES.filter(voice => voice.language === primary);
+  if (!normalizeLordsbookLanguage(primary)) return edge;
+  const voices = (await getProviderVoices()).filter(voice => voice.language === primary ||
+    LORDSBOOK_LANGUAGE_BY_VOICE_PREFIX[voice.voiceId.split('_')[0]] === primary);
+  return voices.length ? voices : edge;
+};
+
+async function getProviderVoices() {
   if (getTtsProvider() === "lordsbook" && lordsbookBreakerOpen()) {
     const now = Date.now();
     if (now - lordsbookLastProbeAt < BREAKER_PROBE_INTERVAL_MS) {
@@ -1058,7 +1068,7 @@ export const getVoices = async () => {
   }
 
   return EDGE_VOICES;
-};
+}
 
 const transcodeWavToMp3 = (wavBuffer) =>
   new Promise((resolve, reject) => {
@@ -1336,7 +1346,8 @@ export const synthesizeWithTimings = async (
     providerLock === "lordsbook" || providerLock === "edge"
       ? providerLock
       : null;
-  const provider = requestedProvider || getEffectiveTtsProvider();
+  const provider = language && !normalizeLordsbookLanguage(language)
+    ? "edge" : requestedProvider || getEffectiveTtsProvider();
 
   if (provider === "lordsbook") {
     if (getTtsProvider() !== "lordsbook") {
@@ -1351,6 +1362,7 @@ export const synthesizeWithTimings = async (
             voiceId,
             speed,
             priority,
+            language,
           ),
           wordOffsetsMs: [],
           provider: "lordsbook",
@@ -1493,7 +1505,8 @@ export const synthesize = async (
     providerLock === "lordsbook" || providerLock === "edge"
       ? providerLock
       : null;
-  const provider = requestedProvider || getEffectiveTtsProvider();
+  const provider = language && !normalizeLordsbookLanguage(language)
+    ? "edge" : requestedProvider || getEffectiveTtsProvider();
   if (provider === "lordsbook") {
     if (getTtsProvider() !== "lordsbook") {
       // Stale client lock — degrade to Edge rather than failing the request.

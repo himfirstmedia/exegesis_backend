@@ -139,6 +139,15 @@ describe("TTS voice defaults", () => {
     expect(ru.language).toBe("ru");
   });
 
+  test("a Korean voice catalogue contains only Korean narrators with Lordsbook enabled", async () => {
+    process.env.TTS_PROVIDER = "lordsbook";
+    process.env.LORDSBOOK_TTS_ENABLE = "true";
+    const voices = await getVoices("ko-KR");
+    expect(voices.map(voice => voice.voiceId)).toEqual(["ko-KR-InJoonNeural", "ko-KR-SunHiNeural"]);
+    expect(voices.every(voice => voice.source === "edge" && voice.language === "ko")).toBe(true);
+    expect(await getVoices("zz")).toEqual([]);
+  });
+
   test("resolves a language-appropriate Edge voice so non-English text is not silent", () => {
     // A stale English narrator must not be used for Cyrillic text.
     expect(resolveEdgeVoiceForLanguage("en-US-ChristopherNeural", "ru")).toBe(

@@ -8,7 +8,7 @@ export const speak = async (req, res) => {
       return res.status(400).json(formatApiResponse({ status: 400, message: "Text is required" }));
     }
     const requestedLanguage = lang || language;
-    if (requireLanguage === true && !ttsService.hasEdgeVoiceForLanguage(requestedLanguage)) {
+    if ((requireLanguage === true || req.body.strictNarrationLanguage === true) && !ttsService.hasEdgeVoiceForLanguage(requestedLanguage)) {
       return res.status(422).json(formatApiResponse({ status: 422, message: "No voice available for this language" }));
     }
     // Clamp speed so the client cannot request garbled (>2x) or unusable
@@ -46,6 +46,10 @@ export const speakWithTimings = async (req, res) => {
     if (!text || !text.trim()) {
       return res.status(400).json(formatApiResponse({ status: 400, message: "Text is required" }));
     }
+    const language = req.body.lang || req.body.language;
+    if (req.body.strictNarrationLanguage === true && !ttsService.hasEdgeVoiceForLanguage(language)) {
+      return res.status(422).json(formatApiResponse({ status: 422, message: "No voice available for this language" }));
+    }
     // Clamp speed the same way as `speak` so playback never runs at garbled
     // rates, regardless of which provider serves the track.
     const clampedSpeed = Math.min(2.0, Math.max(0.5, Number(speed) || 1));
@@ -55,7 +59,7 @@ export const speakWithTimings = async (req, res) => {
       clampedSpeed,
       req.body.priority === "high" ? "high" : "low",
       req.body.provider,
-      req.body.lang || req.body.language,
+      language,
     );
     return res.status(200).json({
       audioBase64: result.audioBuffer.toString("base64"),
@@ -81,7 +85,7 @@ export const speakWithTimings = async (req, res) => {
 
 export const getVoices = async (req, res) => {
   try {
-    const voices = await ttsService.getVoices();
+    const voices = await ttsService.getVoices(req.query?.language);
     return res.status(200).json(formatApiResponse({ status: 200, message: "Voices fetched", data: voices }));
   } catch (error) {
     console.error("TTS voices error:", error);
