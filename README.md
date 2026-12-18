@@ -42,6 +42,32 @@ migrations fail, rather than running against an outdated schema. These commands
 use the database in `DATABASE_URL`: use a local database for isolated development.
 They never reset the database or seed/replace existing content.
 
+For a low-latency development database and cache, run
+`docker compose -f compose.dev.yml up -d --wait`, then start the backend:
+
+```bash
+DATABASE_URL=postgresql://exegesis:exegesis_dev@127.0.0.1:55433/exegesis \
+REDIS_URL=redis://127.0.0.1:56379 REQUEST_TIMING=true npm run dev
+```
+
+Use the same local connection when importing reviewed fixtures or restoring a
+sanitized development dump. Existing `.env` settings are left intact. Railway
+deployments should use the private Postgres and Redis URLs in the same region
+as the backend.
+
+With `REQUEST_TIMING=true`, inspect `Server-Timing` on admin users and verse
+explanation edit, save, and list requests. Logs report rolling p50/p95 samples
+per route and cache outcome. The DB count is Prisma operations, not individual
+SQL statements, and parallel dependency timings can overlap. Compare cold and
+warm requests separately. In development, the browser Performance timeline and
+mobile debug console also report the edit, save, and list round trips.
+
+The editor's non-English language is warmed after saves. Set
+`ADMIN_PREVIEW_WARM_LANGUAGES` to warm additional excerpt translations. The
+compact list clients can show source excerpts when a provider is slow; a
+source fallback is not cached as a completed localization. Each client
+retries the visible page once in the background.
+
 To backfill **titles only** for books already in the database (without creating
 missing books or replacing authored titles/content), preview then apply:
 

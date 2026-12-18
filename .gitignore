@@ -10,6 +10,9 @@ node_modules
 /firebase-admin.json
 /.secrets/
 
+# NKJV is supplied separately from the redistributable translations.
+/src/modules/bible-translations/Holy-Bible-XML-Format/EnglishNKJBible.xml
+
 /src/generated/prisma
 .yarn.lock
 .yarn/*

@@ -20,8 +20,9 @@ candidate associations, not interchangeable synonyms.
 
 ## Rebuild
 
-From `backend/`, configure the translation sources including `BIBLE_NKJV_XML_PATH`
-and the shared-study `DATABASE_URL`. Review generated diffs after rebuilding:
+From `backend/`, supply the NKJV XML in the translation directory or via
+`BIBLE_NKJV_XML_PATH`, and configure the shared-study `DATABASE_URL`. Review
+generated diffs after rebuilding:
 
 ```sh
 NODE_ENV=test node scripts/build-edition-vocabulary.mjs

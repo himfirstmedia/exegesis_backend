@@ -268,6 +268,7 @@ test('explanation saves pass the expected shared version into the transaction', 
   expect(writeStudy).toHaveBeenCalledWith(tx, 'explanation', expect.objectContaining({ id: 1n }), {
     allowSharedEdit: true,
     expectedVersion: 5,
+    returnStudySnapshot: true,
   });
 });
 
@@ -371,7 +372,7 @@ test('daily verse saves invalidate every dependent view and the landing cache', 
   expect(cache.del).toHaveBeenCalledWith('landing', expect.stringContaining('daily-verse:'));
 });
 
-test('moving an explanation invalidates explanation, resource and AI caches for both verses', async () => {
+test('moving an explanation invalidates the list and the explanation and resource caches for both verses', async () => {
   const table = () => ({ deleteMany: jest.fn().mockResolvedValue({}), createMany: jest.fn().mockResolvedValue({}) });
   const wordStudies = [{ strongsId: 'H3045', surfaceText: 'Know', customDefinition: 'Know intimately', sortOrder: 0 }];
   const crossReferences = [{ bookName: 'Romans', chapter: 5, verseNumber: 1, referenceText: 'Quote', commentary: 'Comment', sortOrder: 0 }];
@@ -414,8 +415,8 @@ test('moving an explanation invalidates explanation, resource and AI caches for 
     expect(cache.del).toHaveBeenCalledWith('bible', `explanation-detailed:v4:${reference}`);
     expect(cache.del).toHaveBeenCalledWith('verse-resources', reference);
     expect(cache.del).toHaveBeenCalledWith('verse-resources-counts', reference);
-    expect(cache.del).toHaveBeenCalledWith('ai', expect.stringContaining(reference));
   }
+  expect(cache.set).toHaveBeenCalledWith('verse-explanation-lists', 'revision', expect.any(String), expect.any(Number));
 });
 
 test('an expired explanation save returns a retryable error without invalidating caches', async () => {

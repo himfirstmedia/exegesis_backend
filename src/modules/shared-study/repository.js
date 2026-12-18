@@ -119,7 +119,7 @@ export function deleteUnusedStudies(tx, where) {
 /** Must be called inside the caller's transaction, after its legacy-compatible
  * write and before commit. Shared edits require an explicit expected version;
  * attaching a new source may only fill missing/equal shared content. */
-export async function writeStudy(tx, type, source, { expectedVersion, allowSharedEdit = false, referenceOnly = false } = {}) {
+export async function writeStudy(tx, type, source, { expectedVersion, allowSharedEdit = false, referenceOnly = false, returnStudySnapshot = false } = {}) {
   const table = { explanation: 'verseExplanation', verse: 'dailyVerse', devotion: 'dailyDevotion' }[type];
   if (!table) throw new SharedStudyError('Unsupported study source', [type], 400);
   const linkedReferenceOnly = referenceOnly && type === 'explanation' && source.sharedStudyId != null;
@@ -211,7 +211,7 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
   }
   if (!moving && existing && same(previous, document)) {
     if (!ownsLink) await tx[table].update({ where: { id: source.id }, data: { sharedStudyId: existing.id } });
-    return { id: existing.id, version: existing.version };
+    return { id: existing.id, version: existing.version, ...(returnStudySnapshot && { snapshot: existing }) };
   }
   const scalars = Object.fromEntries(SCALARS.filter(field => !previous || previous[field] !== document[field])
     .map(field => [field, document[field]]));
@@ -247,6 +247,11 @@ export async function writeStudy(tx, type, source, { expectedVersion, allowShare
   if (changed('crossReferences') && (existing?.crossReferences.length || document.crossReferences.length))
     await writeReferences(tx, saved.id, edition, passage, ref.id, existing?.crossReferences ?? [], document.crossReferences);
   if (!ownsLink) await tx[table].update({ where: { id: source.id }, data: { sharedStudyId: saved.id } });
+  // The original child rows are still authoritative after a scalar-only edit.
+  if (returnStudySnapshot && existing && !moving &&
+      !['takeaways', 'practicalApplications', 'themes', 'words', 'crossReferences'].some(changed)) {
+    saved.snapshot = { ...existing, ...scalars, version: saved.version };
+  }
   return saved;
 }
 

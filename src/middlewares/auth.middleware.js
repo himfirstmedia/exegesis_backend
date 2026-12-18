@@ -20,14 +20,14 @@ export const authenticate = async (req, res, next) => {
       return res.status(401).json(formatApiResponse({ status: 401, message: "Invalid or expired token" }));
     }
 
-    // Lightweight status check — single field, primary key lookup. Retried on
+    // Lightweight account check by primary key. Retried on
     // transient DB blips (Railway proxy drops connections under load, which
     // previously failed every app-load request with a 500 "Authentication
     // error").
     const userStatus = await withDbRetry(() =>
       prisma.systemUser.findUnique({
         where: { id: decoded.id },
-        select: { status: true, accountStatus: true, userRole: true },
+        select: { status: true, accountStatus: true, userRole: true, subscriptionTier: true, accessExpiresAt: true },
       }),
     );
 
@@ -48,6 +48,7 @@ export const authenticate = async (req, res, next) => {
     }
 
     req.user = { ...decoded, userRole: Number(userStatus.userRole) };
+    req.accountAccess = { subscriptionTier: userStatus.subscriptionTier, accessExpiresAt: userStatus.accessExpiresAt };
     next();
   } catch (error) {
     // DB unreachable: the token itself was valid, so this is not an auth

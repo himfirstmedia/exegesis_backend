@@ -27,6 +27,7 @@ import {
   writeDailyContent,
 } from "../shared-study/client.js";
 import { SharedStudyError } from "../shared-study/repository.js";
+import { BIBLE_DOWNLOAD_SETTING_PREFIX } from '../bible-translations/download-settings.js';
 
 const sharedStudy = () => sharedStudyReaders(prisma);
 
@@ -167,9 +168,9 @@ const localizeAdminContent = async (
 };
 
 export const getUsersByAdmin = async (data, adminId) => {
-  const { search, userId, page = 1, pageSize = 10, accountView } = data;
-  const pageNum = parseInt(page) || 1;
-  const pageSizeNum = Math.min(parseInt(pageSize) || 10, 100);
+  const { search, userId, page = 1, pageSize = 10, accountView, role, active, verified, includeCounts, listPreview } = data;
+  const pageNum = Math.max(1, parseInt(page) || 1);
+  const pageSizeNum = Math.max(1, Math.min(parseInt(pageSize) || 10, 100));
   const offset = (pageNum - 1) * pageSizeNum;
 
   const deletedAccount = { OR: [
@@ -187,15 +188,35 @@ export const getUsersByAdmin = async (data, adminId) => {
       { lastName: { contains: search, mode: "insensitive" } },
     ];
   }
+  if (!userId && accountView !== 'deleted') {
+    if (role === 1) whereClause.userRole = 1n;
+    if (role === 2) whereClause.AND = [{ OR: [{ userRole: 2n }, { userRole: null }] }];
+    if (typeof active === 'boolean') whereClause.status = active;
+    if (typeof verified === 'boolean') whereClause.emailVerified = verified;
+  }
 
-  const [users, totalCount] = await Promise.all([
+  const currentAccounts = { NOT: deletedAccount };
+  const countTabs = includeCounts === true && !userId && accountView !== 'deleted';
+  const [users, totalCount, counts] = await Promise.all([
     prisma.systemUser.findMany({
       where: whereClause,
       skip: offset,
       take: pageSizeNum,
-      orderBy: { createdOn: "desc" },
+      orderBy: [{ createdOn: "desc" }, { id: "desc" }],
+      ...(listPreview === true && !userId && { select: {
+        id: true, username: true, firstName: true, lastName: true, email: true,
+        userRole: true, status: true, emailVerified: true, subscriptionTier: true,
+        lastLogin: true, createdOn: true, profilePhotoUrl: true,
+        middleName: true, phoneNumber: true, gender: true, maritalStatus: true,
+        accountStatus: true, deletedAt: true,
+      } }),
     }),
     prisma.systemUser.count({ where: whereClause }),
+    countTabs ? Promise.all([
+      prisma.systemUser.count({ where: currentAccounts }),
+      prisma.systemUser.count({ where: { ...currentAccounts, status: true } }),
+      prisma.systemUser.count({ where: { ...currentAccounts, userRole: 1n } }),
+    ]) : null,
   ]);
 
   const usersWithoutPassword = users.map((u) => {
@@ -213,6 +234,7 @@ export const getUsersByAdmin = async (data, adminId) => {
       page: pageNum,
       pageSize: pageSizeNum,
       totalPages,
+      ...(counts && { counts: { all: counts[0], active: counts[1], admins: counts[2] } }),
     },
   };
 };
@@ -1318,6 +1340,9 @@ export const setSiteSetting = async (data, adminId) => {
   const { key, value } = data;
   if (!key || value === undefined) {
     return { status: 400, message: "Key and value are required" };
+  }
+  if (typeof key === 'string' && key.startsWith(BIBLE_DOWNLOAD_SETTING_PREFIX)) {
+    return { status: 400, message: 'Use Bible Downloads to change this setting' };
   }
   const setting = await prisma.siteSetting.upsert({
     where: { key },

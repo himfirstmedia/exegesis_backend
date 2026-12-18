@@ -127,6 +127,22 @@ describe('user list account lifecycle', () => {
     expect(query.skip).toBe(10);
     expect(mockPrisma.systemUser.count).toHaveBeenCalledWith({ where: query.where });
   });
+  test('filters before paginating and counts each tab across current accounts', async () => {
+    mockPrisma.systemUser.count.mockResolvedValueOnce(8).mockResolvedValueOnce(29)
+      .mockResolvedValueOnce(20).mockResolvedValueOnce(7);
+    const result = await getUsersByAdmin({
+      search: 'Claire', role: 1, active: true, verified: false, includeCounts: true, page: 2, pageSize: 6,
+    }, 'admin');
+    const query = mockPrisma.systemUser.findMany.mock.calls[0][0];
+    expect(query).toMatchObject({ skip: 6, take: 6, where: { userRole: 1n, status: true, emailVerified: false } });
+    expect(mockPrisma.systemUser.count.mock.calls).toEqual([
+      [{ where: query.where }],
+      [{ where: { NOT: query.where.NOT } }],
+      [{ where: { NOT: query.where.NOT, status: true } }],
+      [{ where: { NOT: query.where.NOT, userRole: 1n } }],
+    ]);
+    expect(result.data).toMatchObject({ totalCount: 8, totalPages: 2, counts: { all: 29, active: 20, admins: 7 } });
+  });
 });
 
 describe("deleteUser — billing-safe soft delete", () => {

@@ -1,0 +1,25 @@
+name: exegesis-dev
+
+services:
+  postgres:
+    image: postgres:17.7
+    environment:
+      POSTGRES_DB: exegesis
+      POSTGRES_USER: exegesis
+      POSTGRES_PASSWORD: exegesis_dev
+    ports:
+      - "127.0.0.1:55433:5432"
+    volumes:
+      - dev-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U exegesis -d exegesis"]
+      interval: 2s
+      timeout: 2s
+      retries: 15
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:56379:6379"
+
+volumes:
+  dev-postgres:

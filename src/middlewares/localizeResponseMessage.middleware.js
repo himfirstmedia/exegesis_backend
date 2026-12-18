@@ -1,4 +1,5 @@
 import { normalizeLanguage, translateText } from "../utils/translator.js";
+import { timeDependency } from "../services/requestTiming.js";
 
 /** Never hold an API response for more than this long on message translation. */
 const MESSAGE_BUDGET_MS = 2500;
@@ -44,13 +45,14 @@ export const localizeResponseMessage = ({ onlyErrors = false } = {}) => (req, re
       field && typeof body[field] === 'string' && body[field].trim() &&
       // Modules that already localized their message can opt out.
       body.messageLanguage !== lang &&
+      !(res.statusCode < 400 && res.locals?.skipSuccessMessageTranslation) &&
       (!onlyErrors || res.statusCode >= 400)
     ) {
       // Errors are swallowed so a provider outage never blocks the response.
       // Do not forward raw exceptions from legacy controllers to a provider.
       const source = res.statusCode >= 500 && (field === 'message' || res.statusCode === 500)
         ? 'Internal server error' : body[field];
-      return translateWithinBudget(source, lang).then((message) =>
+      return timeDependency('message_translation', () => translateWithinBudget(source, lang)).then((message) =>
         originalJson({ ...body, [field]: message || source }),
       );
     }

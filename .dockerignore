@@ -8,4 +8,5 @@ exegesis-bd116-*.json
 **/*firebase-adminsdk*.json
 firebase-admin.json
 .secrets
+src/modules/bible-translations/Holy-Bible-XML-Format/EnglishNKJBible.xml
 *.md

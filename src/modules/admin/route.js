@@ -8,6 +8,8 @@ import {
 
 const router = express.Router();
 router.use("/lab-studies", labStudies);
+router.get("/bible-downloads", authenticate, requireAdmin, adminController.listBibleDownloads);
+router.post("/bible-downloads", authenticate, requireAdmin, adminController.updateBibleDownload);
 
 router.post(
   "/get-users-by-admin",

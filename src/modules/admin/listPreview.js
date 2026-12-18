@@ -1,5 +1,6 @@
 import { normalizeLanguage, translateMany } from '../../utils/translator.js';
 import { buildLocalizedReference, localizeBookName, localizeReferenceText } from '../bible/bookNames.js';
+import { timeDependency } from '../../services/requestTiming.js';
 
 // Translate only what the list renders, not the article's hidden rich fields.
 // Keep canonical rows intact for editing and full-detail navigation.
@@ -24,7 +25,7 @@ export const excerpt = (value, limit) => {
   return `${boundary > limit * 0.6 ? prefix.slice(0, boundary) : prefix}…`;
 };
 
-export const localizeListPreviews = async (rows, lang, kind) => {
+export const localizeListPreviews = async (rows, lang, kind, { allowSourceFallback = false } = {}) => {
   const language = normalizeLanguage(lang || 'en');
   const entries = [];
   const result = rows.map(row => {
@@ -50,23 +51,56 @@ export const localizeListPreviews = async (rows, lang, kind) => {
   if (language.toLowerCase() !== 'en' && entries.length) {
     let timer;
     try {
-      const values = await Promise.race([
+      const values = await timeDependency('translation', () => Promise.race([
         translateMany(entries.map(entry => entry.value), language, {
           throwOnFailure: true, retryUnchanged: true,
         }),
         new Promise((_, reject) => {
-          timer = setTimeout(() => reject(new Error('Admin preview translation timed out')), 30000);
+          timer = setTimeout(() => reject(new Error('Admin preview translation timed out')), allowSourceFallback ? 1500 : 30000);
         }),
-      ]);
+      ]));
+      if (entries.some((_, index) => typeof values[index] !== 'string' || !values[index].trim())) {
+        throw new Error('Admin preview translation was incomplete');
+      }
       entries.forEach((entry, index) => {
-        if (typeof values[index] !== 'string' || !values[index].trim()) {
-          throw new Error('Admin preview translation was incomplete');
-        }
         entry.preview[entry.field] = excerpt(values[index], entry.limit);
       });
+    } catch (error) {
+      if (!allowSourceFallback) throw error;
+      for (const { preview } of entries) preview.contentLanguage = 'en';
     } finally {
       clearTimeout(timer);
     }
   }
   return result;
 };
+
+const warmQueue = new Map();
+let warming = false;
+
+// Warm the same excerpt strings that the list uses. The translator shares
+// successful results through Redis, keyed by the source text.
+export function warmExplanationPreviews(row, editorLanguage) {
+  if (!row?.id) return;
+  const configured = process.env.ADMIN_PREVIEW_WARM_LANGUAGES || '';
+  const languages = [...new Set([editorLanguage, ...configured.split(',')]
+    .map(code => normalizeLanguage(code)))].filter(code => code !== 'en').slice(0, 3);
+  if (!languages.length) return;
+  warmQueue.set(row.id, { row, languages });
+  if (warmQueue.size > 32) warmQueue.delete(warmQueue.keys().next().value);
+  if (warming) return;
+  warming = true;
+  setImmediate(async () => {
+    try {
+      while (warmQueue.size) {
+        const [id, item] = warmQueue.entries().next().value;
+        warmQueue.delete(id);
+        for (const language of item.languages) {
+          await localizeListPreviews([item.row], language, 'explanation').catch(() => {});
+        }
+      }
+    } finally {
+      warming = false;
+    }
+  });
+}

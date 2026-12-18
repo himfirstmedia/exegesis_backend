@@ -60,7 +60,7 @@ links. It extracts short headings or first sentences for these lists.
 
 ## Training and evaluation
 
-From `backend/`, configure `DATABASE_URL` and `BIBLE_NKJV_XML_PATH`, export
+From `backend/`, configure `DATABASE_URL` and supply the NKJV XML (see below), export
 the Google document as plain UTF-8 text outside the repo, then run:
 
 ```sh
@@ -179,11 +179,15 @@ within the section budget. Ambiguous recognized source phrases are labeled
 BSB; ordinary paraphrases may retain source vocabulary. Localization follows
 generation. The canonical cache is shared; stream cache keys hash the result.
 
-On Railway, mount the approved NKJV XML privately and set
-`BIBLE_NKJV_XML_PATH` to its absolute path **inside the backend container**.
-The file must be readable at startup. A local development path does not
-configure Railway. `BIBLE_NKJV_ALLOW_DOWNLOAD` is separate from online
-generation and can stay disabled.
+Place the approved `EnglishNKJBible.xml` in
+`backend/src/modules/bible-translations/Holy-Bible-XML-Format/` for local use.
+On Railway, mount a private volume at `/data/bibles` with that file at its
+root. The backend loads either location at startup without an environment
+variable. `BIBLE_NKJV_XML_PATH` remains an optional override for other layouts.
+Downloads are separate from online generation. Use **Admin → Bible Downloads**
+to enable NKJV after confirming the agreement permits public downloads of the
+entire edition. If no admin setting exists, `BIBLE_NKJV_ALLOW_DOWNLOAD` supplies
+the initial default (disabled unless explicitly set to `true`).
 
 The admin list keeps its existing cursor pagination and source IDs. Search
 `NKJV` to find eligible cards. Open one and select **Preview NKJV**. Editing

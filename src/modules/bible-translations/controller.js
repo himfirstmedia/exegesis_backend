@@ -23,6 +23,7 @@ import {
   getXmlFilePath,
 } from "./service.js";
 import { prisma } from "../../config/db.js";
+import { readBibleDownloadSettings } from './download-settings.js';
 import {
   translateBookHeadings,
   translateChapterHeadings,
@@ -30,7 +31,8 @@ import {
 
 export const listTranslations = async (req, res) => {
   try {
-    const translations = await getAllTranslations();
+    const translations = await getAllTranslations(await readBibleDownloadSettings());
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       success: true,
       count: translations.length,
@@ -813,7 +815,7 @@ export const searchFTS = async (req, res) => {
 export const listCatalog = async (req, res) => {
   try {
     const { language, search } = req.query;
-    let catalog = getCatalog();
+    let catalog = getCatalog(await readBibleDownloadSettings());
     if (language && language !== 'all') {
       catalog = catalog.filter((c) => c.language === language);
     }
@@ -828,6 +830,7 @@ export const listCatalog = async (req, res) => {
           c.languageName.toLowerCase().includes(s)
       );
     }
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       success: true,
       count: catalog.length,
@@ -846,17 +849,20 @@ export const getTranslationMetadata = async (req, res) => {
         .status(400)
         .json({ success: false, message: 'Translation ID is required' });
     }
-    const meta = await getBibleMetadata(translationId);
+    const meta = await getBibleMetadata(translationId, await readBibleDownloadSettings());
+    res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({ success: true, data: meta });
   } catch (error) {
-    return res.status(404).json({ success: false, message: error.message });
+    const status = error.message === 'Translation not found' ? 404 : 500;
+    return res.status(status).json({ success: false, message: error.message });
   }
 };
 
 export const downloadTranslation = async (req, res) => {
   try {
     const { translationId } = req.params;
-    const filePath = getXmlFilePath(translationId);
+    res.setHeader('Cache-Control', 'no-store');
+    const filePath = getXmlFilePath(translationId, await readBibleDownloadSettings());
     if (!fs.existsSync(filePath)) {
       return res
         .status(404)

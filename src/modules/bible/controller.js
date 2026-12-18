@@ -1,6 +1,7 @@
 import * as bibleService from "./service.js";
 import { formatApiResponse } from "../../utils/helpers.js";
 import { completeWordStudySurface } from "../strongs/originalHeadword.js";
+import { warmExplanationPreviews } from "../admin/listPreview.js";
 
 export const addHighlight = async (req, res) => {
   try {
@@ -193,6 +194,7 @@ export const getVerseExplanation = async (req, res) => {
 
 export const getVerseExplanationForEdit = async (req, res) => {
   res.set("Cache-Control", "no-store");
+  res.locals.skipSuccessMessageTranslation = true;
   try {
     const result = await bibleService.getVerseExplanationForEdit(req.body);
     return res.status(result.status).json(formatApiResponse(result));
@@ -225,6 +227,15 @@ export const addVerseExplanation = async (req, res) => {
       editorData,
       req.user.id,
     );
+    if (result.status === 200 && result.data) {
+      res.once("finish", () => warmExplanationPreviews(result.data, body.lang));
+      if (body.compactResponse === true) {
+        res.locals.skipSuccessMessageTranslation = true;
+        return res.status(200).json(formatApiResponse({
+          ...result, data: await bibleService.verseExplanationSavePreview(result.data),
+        }));
+      }
+    }
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
     console.error("Add verse explanation error:", error);
@@ -241,6 +252,9 @@ export const addVerseExplanation = async (req, res) => {
 
 const listVerseExplanations = async (req, res, publicList, compactList = false) => {
   try {
+    if (compactList && req.body?.allowSourceFallback === true) {
+      res.locals.skipSuccessMessageTranslation = true;
+    }
     const result = await bibleService.getAllVersesExplanation(req.body, { publicList, compactList });
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {

@@ -1,6 +1,6 @@
 # Backend Performance and Speed Improvement Plan
 
-> **Status:** Planning only
+> **Status:** Admin list, editor, and save improvements implemented locally. Broader work below remains planned.
 > **Priority:** High
 > **Scope:** `backend/`
 > **Constraint:** Preserve existing API behavior and client contracts unless a contract change is reviewed separately.
@@ -12,6 +12,21 @@ Improve backend response times, reduce long-tail latency, and keep the service r
 The work should be measurement-driven. Before changing query behavior or infrastructure, establish which routes are slow, where they spend time, and whether the delay is caused by PostgreSQL, Redis, local processing, queue waiting, or an external provider.
 
 ## 2. Initial Findings
+
+Railway's production backend, Postgres, and Redis are configured for the same
+EU West region, with private Postgres and Redis URLs. The local development
+workflow in [README.md](../README.md) uses isolated Postgres and Redis.
+
+Read-only samples over Railway's public Postgres proxy put `SELECT 1` at
+184–375 ms. The same probe took 0.54–1.58 ms locally. On the local stack, five
+synthetic HTTP samples gave medians of 15 ms for a canonical editor load and
+4 ms for a warm compact admin explanation list. Admin Users requires three
+Prisma operations on subsequent pages, compared with six when tab totals
+are requested. A sample compact save response was 1.4 KB (6.1 KB for the
+full response). With a simulated slow translation provider, the first list
+read returned source excerpts in 1.52 s and the warmed localized read
+returned in 23 ms. These checks used synthetic local fixtures; they are
+not production latency measurements.
 
 The following risks were found during a read-only code audit.
 

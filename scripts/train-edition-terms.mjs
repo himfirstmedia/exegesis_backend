@@ -5,7 +5,7 @@ import { writeFile } from 'node:fs/promises';
 import { getBooks, getVerses, hasNkjv } from '../src/modules/bible-translations/service.js';
 import { cache } from '../src/services/cacheService.js';
 
-if (!hasNkjv()) throw new Error('Configure BIBLE_NKJV_XML_PATH before training');
+if (!hasNkjv()) throw new Error('Provide EnglishNKJBible.xml in the translation directory or set BIBLE_NKJV_XML_PATH before training');
 const vocabulary = text => text.toLowerCase().match(/[a-z]+/g) || [];
 const increment = (counts, key) => counts.set(key, (counts.get(key) || 0) + 1);
 const removed = new Map();

@@ -4,11 +4,15 @@ import * as adminService from "./service.js";
 import { formatApiResponse } from "../../utils/helpers.js";
 import { STUDY_PLANS, basePriceKey, billingPlanItem, isRetiredSowerTier, studyPlan, studySeatLimit, studyTierId } from "../subscriptions/planPolicy.js";
 import { stripeValue } from "../subscriptions/stripeEnvironment.js";
+import { listBibleDownloadSettings, updateBibleDownloadSetting } from '../bible-translations/download-settings.js';
 
 const stripe = new Stripe(process.env.STRIPE_SECRET_KEY);
 
 export const getUsersByAdmin = async (req, res) => {
   try {
+    if (req.body?.listPreview === true && !req.body.userId) {
+      res.locals.skipSuccessMessageTranslation = true;
+    }
     const result = await adminService.getUsersByAdmin(req.body, req.user.id);
     return res.status(result.status).json(formatApiResponse(result));
   } catch (error) {
@@ -333,6 +337,27 @@ export const setSiteSetting = async (req, res) => {
           message: "Error saving setting: " + error.message,
         }),
       );
+  }
+};
+
+export const listBibleDownloads = async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const data = await listBibleDownloadSettings();
+    return res.json(formatApiResponse({ status: 200, message: 'OK', data }));
+  } catch (error) {
+    console.error('List Bible downloads:', error);
+    return res.status(500).json(formatApiResponse({ status: 500, message: 'Could not load Bible downloads' }));
+  }
+};
+
+export const updateBibleDownload = async (req, res) => {
+  try {
+    const result = await updateBibleDownloadSetting(req.body || {}, req.user.id);
+    return res.status(result.status).json(formatApiResponse(result));
+  } catch (error) {
+    console.error('Update Bible download:', error);
+    return res.status(500).json(formatApiResponse({ status: 500, message: 'Could not save Bible download setting' }));
   }
 };
 

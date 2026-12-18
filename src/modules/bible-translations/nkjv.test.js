@@ -45,6 +45,20 @@ test.each([false, true])('reads NKJV through both aliases with downloads enabled
     } else {
       expect(() => service.getXmlFilePath('NKJ')).toThrow('online reading only');
     }
+
+    const overrides = new Map([['NKJV', !allowDownload], ['Berean', false]]);
+    const updatedMode = allowDownload ? 'unavailable' : 'free';
+    expect(service.getCatalog(overrides).find(entry => entry.id === 'NKJV')).toMatchObject({ offlineMode: updatedMode });
+    expect((await service.getAllTranslations(overrides)).find(entry => entry.id === 'NKJV')).toMatchObject({ offlineMode: updatedMode });
+    expect(await service.getBibleMetadata('NKJ', overrides)).toMatchObject({ offlineMode: updatedMode });
+    expect(await service.getBibleMetadata('NKJ')).toMatchObject({ offlineMode });
+    if (allowDownload) {
+      expect(() => service.getXmlFilePath('NKJ', overrides)).toThrow('online reading only');
+    } else {
+      expect(service.getXmlFilePath('NKJ', overrides)).toBe(process.env.BIBLE_NKJV_XML_PATH);
+    }
+    expect(() => service.getXmlFilePath('BSB', overrides)).toThrow('online reading only');
+    expect(await service.getVerse('BSB', 'Genesis', 1, 1)).toMatchObject({ verseNumber: 1 });
   } finally {
     if (previousPath === undefined) delete process.env.BIBLE_NKJV_XML_PATH;
     else process.env.BIBLE_NKJV_XML_PATH = previousPath;

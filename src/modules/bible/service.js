@@ -23,7 +23,9 @@ import {
   withContentLanguage,
 } from "../../utils/contentLanguage.js";
 import { sharedStudyReaders } from "../shared-study/client.js";
-import { deleteUnusedStudies, hydrateStudies, SharedStudyError, writeStudy } from "../shared-study/repository.js";
+import { deleteUnusedStudies, hydrateStudies, projectStudy, SharedStudyError, writeStudy } from "../shared-study/repository.js";
+import { updateExplanationChildren } from "./verseExplanationRowUpdates.js";
+import { timeDependency } from "../../services/requestTiming.js";
 import { canonicalBook, hasInvalidStrongsIds, parseStrongsIds, strongsAliases, strongsKey, strongsText } from "../shared-study/normalization.js";
 import { generateNkjvStudy, isNkjv } from "../ai/service.js";
 import { readerEdition, editionId } from "./readerEdition.js";
@@ -1208,7 +1210,7 @@ export const addVerseExplanation = async (data, userId) => {
     let previousReference;
     // Legacy rows and the shared study must commit together. Moving a rich
     // explanation can exceed Prisma's default five seconds over a remote DB.
-    const result = await prisma.$transaction(async (tx) => {
+    const result = await timeDependency("save_transaction", () => prisma.$transaction(async (tx) => {
       // 1. Handle Root
       const savedAt = new Date();
       let root;
@@ -1259,9 +1261,11 @@ export const addVerseExplanation = async (data, userId) => {
       if (referenceOnly) {
         const savedStudy = await writeStudy(tx, "explanation", root, {
           referenceOnly: true,
+          returnStudySnapshot: true,
           allowSharedEdit: root.sharedStudyId != null,
           expectedVersion: (sharedStudyVersion ?? expectedVersion) == null ? undefined : Number(sharedStudyVersion ?? expectedVersion),
         });
+        if (savedStudy?.snapshot) return projectStudy("explanation", { ...root, sharedStudyId: savedStudy.id }, savedStudy.snapshot);
         return savedStudy ? hydrateStudies(tx, "explanation", { ...root, sharedStudyId: savedStudy.id }) : root;
       }
 
@@ -1281,12 +1285,13 @@ export const addVerseExplanation = async (data, userId) => {
       });
       await saveDetail(tx.verseStudyMetadata, root.studyMetadata, studyMetadata && normalizeStudyMetadata(studyMetadata));
 
-      const saveRows = async (table, current, rows) => {
+      const saveRows = async (model, current, rows) => {
+        const table = tx[model];
         const { create, update, remove } = planRowPatch(current ?? [], rows, row => row);
         if (!create.length && !update.length && !remove.length) return;
         contentChanged = true;
         if (remove.length) await table.deleteMany({ where: { id: { in: remove.map(row => row.id) } } });
-        for (const { row, data } of update) await table.update({ where: { id: row.id }, data });
+        await updateExplanationChildren(tx, model, root.id, update);
         if (create.length) await table.createMany({ data: create.map(row => ({ explanationId: root.id, ...row })) });
       };
       let preparedWordStudies = [];
@@ -1329,12 +1334,12 @@ export const addVerseExplanation = async (data, userId) => {
           };
         });
       }
-      await saveRows(tx.verseWordStudyEntry, root.wordStudies, preparedWordStudies);
-      await saveRows(tx.versePracticalApplication, root.practicalApps, (practicalApps || []).map((pa, i) => ({
+      await saveRows("verseWordStudyEntry", root.wordStudies, preparedWordStudies);
+      await saveRows("versePracticalApplication", root.practicalApps, (practicalApps || []).map((pa, i) => ({
         applicationText: pa.applicationText,
         sortOrder: pa.sortOrder ?? i,
       })));
-      await saveRows(tx.verseCrossReference, root.crossReferences, (crossReferences || []).map((cr, i) => ({
+      await saveRows("verseCrossReference", root.crossReferences, (crossReferences || []).map((cr, i) => ({
         bookName: cr.bookName,
         chapter: BigInt(cr.chapter),
         verseNumber: BigInt(cr.verseNumber),
@@ -1343,7 +1348,7 @@ export const addVerseExplanation = async (data, userId) => {
         commentary: cr.commentary,
         sortOrder: cr.sortOrder ?? i,
       })));
-      await saveRows(tx.verseTheme, root.themes, (themes || []).map((t, i) => ({
+      await saveRows("verseTheme", root.themes, (themes || []).map((t, i) => ({
         themeName: t.themeName,
         sortOrder: t.sortOrder ?? i,
       })));
@@ -1360,29 +1365,31 @@ export const addVerseExplanation = async (data, userId) => {
         wordStudies: submittedWordStudies.sort((a, b) => a.sortOrder - b.sortOrder),
       }, {
         allowSharedEdit: root.sharedStudyId != null,
+        returnStudySnapshot: true,
         expectedVersion:
           expectedSharedVersion == null
             ? undefined
             : Number(expectedSharedVersion),
       });
 
+      if (savedStudy?.snapshot) return projectStudy("explanation", { ...complete, sharedStudyId: savedStudy.id }, savedStudy.snapshot);
       return savedStudy
         ? hydrateStudies(tx, "explanation", { ...complete, sharedStudyId: savedStudy.id })
         : complete;
-    }, { timeout: 30000 });
+    }, { timeout: 30000 }));
 
     const references = new Map();
     for (const ref of [{ bookName, chapter, verseNumber }, previousReference]) {
       if (ref?.bookName) references.set(`${ref.bookName}:${ref.chapter}:${ref.verseNumber}`, ref);
     }
-    await Promise.all([
+    await timeDependency("invalidation", () => Promise.all([
       invalidateVerseExplanationLists(),
       ...Array.from(references, ([key, ref]) => [
         cache.del("bible", verseExplanationCacheKey(ref.bookName, ref.chapter, ref.verseNumber)),
         cache.del("verse-resources", key),
         cache.del("verse-resources-counts", key),
       ]).flat(),
-    ]);
+    ]));
 
     const serializedResult = withLegacyVerseExplanationFields(
       serializeBigInt(result),
@@ -1564,6 +1571,7 @@ export const getAllVersesExplanation = async (data = {}, { publicList = false, c
     includeSource: !publicList && !compactList && Boolean(data.includeSource),
     publicList,
     compactList,
+    allowSourceFallback: compactList && data.allowSourceFallback === true,
     nkjvPreview: compactList && hasNkjv(),
     listPreview: compactList || data.listPreview === true,
     cursorPagination,
@@ -1624,10 +1632,10 @@ async function loadVerseExplanationPage(options) {
     select: {
       id: true, bookName: true, chapter: true, verseNumber: true, verseEnd: true,
       bibleVersion: true, sortOrder: true, createdBy: true, createdOn: true, updatedBy: true, updatedOn: true,
-      exegesis: { select: { explanationText: true, applicationText: true } },
+      exegesis: { select: { explanationText: true, ...(!compactList && { applicationText: true }) } },
       studyMetadata: { select: { introduction: true, finalThoughts: true, takeaways: true } },
       sharedStudy: { select: {
-        explanation: true, application: true, introduction: true, finalThoughts: true,
+        explanation: true, ...(!compactList && { application: true }), introduction: true, finalThoughts: true,
         takeaways: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }], select: { text: true } },
       } },
     },
@@ -1658,7 +1666,9 @@ async function loadVerseExplanationPage(options) {
       nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
     }),
   });
-  const result = await localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList });
+  const result = await localizeVerseExplanationPage(serialized, {
+    lang, includeSource, listPreview, publicList, compactList, allowSourceFallback: options.allowSourceFallback,
+  });
   if (options.nkjvPreview) {
     for (const item of result.data.explanations) {
       item.nkjvPreview = /^(BSB|Berean)$/i.test(item.bibleVersion);
@@ -1717,7 +1727,7 @@ async function rankFilteredExplanations(whereClause, offset, pageSizeNum, cursor
   return [explanations, totalCount];
 }
 
-async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList = false }) {
+async function localizeVerseExplanationPage(serialized, { lang, includeSource, listPreview, publicList, compactList = false, allowSourceFallback }) {
   serialized.explanations = (serialized.explanations || []).map((item) =>
     withLegacyVerseExplanationFields(item),
   );
@@ -1732,7 +1742,10 @@ async function localizeVerseExplanationPage(serialized, { lang, includeSource, l
   }
 
   if (listPreview) {
-    const previews = await localizeListPreviews(serialized.explanations, lang, 'explanation');
+    const previews = await localizeListPreviews(serialized.explanations, lang, 'explanation', { allowSourceFallback });
+    if (allowSourceFallback && lang !== "en" && previews.some(({ preview }) => preview.contentLanguage === "en")) {
+      serialized.previewPending = true;
+    }
     serialized.explanations = previews.map(({ preview, ...row }) => {
       const listItem = toVerseExplanationListItem({
         ...row,
@@ -1799,6 +1812,15 @@ async function localizeVerseExplanationPage(serialized, { lang, includeSource, l
     },
   };
   return result;
+}
+
+export async function verseExplanationSavePreview(row) {
+  const [{ preview }] = await localizeListPreviews([row], "en", "explanation");
+  return {
+    ...toVerseExplanationListItem({ ...row, explanation: preview.explanation, learnMore: preview.learnMore, preview }),
+    sharedStudyVersion: row.sharedStudyVersion,
+    nkjvPreview: hasNkjv() && /^(BSB|Berean)$/i.test(row.bibleVersion),
+  };
 }
 
 export const addVerseNote = async (data, userId) => {

@@ -10,6 +10,7 @@ import {
   getChapters,
   getAllTranslations,
   getCatalog,
+  hasNkjv,
   __booksIndexDirectories,
   __persistBooksIndex,
 } from './service.js';
@@ -37,9 +38,10 @@ describe('normalizeTranslationId', () => {
     consoleError.mockRestore();
   });
 
-  test('resolves the retired NKJV alias to the free Tyndale replacement', () => {
-    expect(normalizeTranslationId('NKJV')).toBe('Tyndale');
-    expect(normalizeTranslationId('NKJ')).toBe('Tyndale');
+  test('resolves both NKJV spellings to the available edition', () => {
+    const edition = hasNkjv() ? 'NKJV' : 'Tyndale';
+    expect(normalizeTranslationId('NKJV')).toBe(edition);
+    expect(normalizeTranslationId('NKJ')).toBe(edition);
   });
 
   test('resolves BSB to Berean', () => {
@@ -95,10 +97,10 @@ describe('catalog presentation', () => {
     });
   });
 
-  test('starts the English catalog with Berean without inventing an unconfigured NKJV', () => {
+  test('starts the English catalog with Berean and lists NKJV when available', () => {
     const english = getCatalog().filter((entry) => entry.language === 'en');
     expect(english[0].id).toBe('Berean');
-    expect(english.some((entry) => entry.id === 'NKJV')).toBe(false);
+    expect(english.some((entry) => entry.id === 'NKJV')).toBe(hasNkjv());
   });
 
   test.each([
@@ -120,7 +122,7 @@ describe('catalog presentation', () => {
 
 describe('getTranslationDisplayName', () => {
   test('returns the proper name for aliased ids', () => {
-    expect(getTranslationDisplayName('NKJV')).toBe('Tyndale Bible');
+    expect(getTranslationDisplayName('NKJV')).toBe(hasNkjv() ? 'New King James Version' : 'Tyndale Bible');
     expect(getTranslationDisplayName('BSB')).toBe('Berean Standard Bible');
     expect(getTranslationDisplayName('KJV')).toBe('King James Version');
   });
@@ -131,7 +133,7 @@ describe('getTranslationDisplayName', () => {
 });
 
 describe('getVerse (real XML files)', () => {
-  test('fetches a verse with the retired NKJV id', async () => {
+  test('fetches a verse with the NKJV id', async () => {
     const verse = await getVerse('NKJV', 'Genesis', 1, 1);
     expect(verse.bookName).toBe('Genesis');
     expect(verse.chapterNumber).toBe(1);

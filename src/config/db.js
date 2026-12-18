@@ -1,5 +1,6 @@
 // src/config/db.js
 import { PrismaClient } from "@prisma/client";
+import { timeDependency } from "../services/requestTiming.js";
 
 
 const ensurePoolParams = (url) => {
@@ -21,13 +22,20 @@ const ensurePoolParams = (url) => {
   }
 };
 
-const prisma = new PrismaClient({
+const client = new PrismaClient({
   log:
     process.env.NODE_ENV === "development"
       ? ["error", "warn"]
       : ["error"],
   datasourceUrl: ensurePoolParams(process.env.DATABASE_URL),
 });
+const prisma = process.env.REQUEST_TIMING === "true" ? client.$extends({
+  query: {
+    $allOperations({ args, query }) {
+      return timeDependency("db", () => query(args));
+    },
+  },
+}) : client;
 
 const connectDB = async () => {
   try {

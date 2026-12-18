@@ -22,7 +22,12 @@ const MODULE_DIR = (() => {
 })();
 const XML_DIR = path.join(MODULE_DIR, 'Holy-Bible-XML-Format');
 const XML_CACHE_VERSION = 'v3';
-const NKJV_XML_PATH = process.env.BIBLE_NKJV_XML_PATH?.trim();
+const NKJV_XML_OVERRIDE = process.env.BIBLE_NKJV_XML_PATH?.trim();
+const NKJV_XML_NAME = 'EnglishNKJBible.xml';
+const NKJV_XML_PATH = NKJV_XML_OVERRIDE || [
+  path.join(XML_DIR, NKJV_XML_NAME),
+  `/data/bibles/${NKJV_XML_NAME}`,
+].find(filePath => fs.existsSync(filePath));
 const NKJV_ALLOW_DOWNLOAD = process.env.BIBLE_NKJV_ALLOW_DOWNLOAD === 'true';
 const NKJV_FILE_ID = 'EnglishNKJVBible';
 const NKJV_COPYRIGHT = 'Scripture taken from the New King James Version®. Copyright © 1982 by Thomas Nelson. Used by permission. All rights reserved.';
@@ -39,10 +44,10 @@ function configuredNkjv() {
     }
     return {
       shortId: 'NKJV', fileId: NKJV_FILE_ID, language: 'en', languageName: 'English', prefix: 'English',
-      fileName: `${NKJV_FILE_ID}.xml`, filePath, fileSize: stat.size,
+      fileName: NKJV_XML_NAME, filePath, fileSize: stat.size,
     };
   } catch {
-    console.error('[Bible] BIBLE_NKJV_XML_PATH must point to a readable NKJV Bible XML file.');
+    console.error(`[Bible] Expected a readable NKJV Bible XML file at ${NKJV_XML_PATH}.`);
     return null;
   }
 }
@@ -729,13 +734,11 @@ const findChapter = (book, chapterNumber) => {
   return chapters.find(ch => parseInt(ch.$.number) === chapterNumber);
 };
 
-export const getAllTranslations = async () => {
+export const getAllTranslations = async (downloadSettings) => {
   const entries = buildCatalog();
-  const cacheKey = `translations:all:${XML_CACHE_VERSION}:order-${CATALOG_ORDER_VERSION}${_catalogById.has('NKJV') ? `:nkjv:${NKJV_ALLOW_DOWNLOAD}` : ''}`;
+  const cacheKey = `translations:all:${XML_CACHE_VERSION}:order-${CATALOG_ORDER_VERSION}:download-settings:${hasNkjv()}`;
   const cached = await cache.get('bible', cacheKey);
-  if (cached) return cached;
-
-  const translations = entries.map((e) => {
+  const translations = cached || entries.map((e) => {
     const displayInfo = TRANSLATION_DISPLAY_NAMES[e.shortId];
     const override = CATALOG_PRESENTATION_OVERRIDES[e.shortId];
     return {
@@ -753,8 +756,11 @@ export const getAllTranslations = async () => {
     };
   });
 
-  await cache.set('bible', cacheKey, translations);
-  return translations;
+  if (!cached) await cache.set('bible', cacheKey, translations);
+  return translations.map(translation => ({
+    ...translation,
+    ...getDownloadAvailability(_catalogById.get(translation.id), downloadSettings),
+  }));
 };
 
 export const getTranslationInfo = async (id) => {
@@ -1178,16 +1184,22 @@ export const getReadingProgress = async (id, startBookName, startChapter, endBoo
 
 // ── Catalog & download helpers (for on-device download feature) ──
 
-/** Returns the full discovered catalog (lightweight; no XML parse). */
 const getNkjvAvailability = entry => entry.shortId === 'NKJV' ? {
   license: PERMISSION,
   attribution: NKJV_COPYRIGHT,
   source: 'Thomas Nelson',
-  offlineMode: NKJV_ALLOW_DOWNLOAD ? 'free' : 'unavailable',
-  redistributable: NKJV_ALLOW_DOWNLOAD,
 } : {};
 
-export const getCatalog = () => {
+const getDownloadAvailability = (entry, settings) => {
+  const override = settings?.get(entry.shortId);
+  const redistributable = entry.shortId === 'NKJV'
+    ? override ?? NKJV_ALLOW_DOWNLOAD
+    : override !== false && isRedistributable(entry.fileId);
+  return { redistributable, offlineMode: redistributable ? 'free' : 'unavailable' };
+};
+
+/** Returns the full discovered catalog (lightweight; no XML parse). */
+export const getCatalog = (downloadSettings) => {
   const entries = buildCatalog();
   return entries.map((e) => {
     const presentation = getCatalogPresentation(e);
@@ -1204,8 +1216,8 @@ export const getCatalog = () => {
       license: license?.license ?? null,
       attribution: license?.attribution || '',
       source: license?.source || '',
-      redistributable: isRedistributable(e.fileId),
       ...getNkjvAvailability(e),
+      ...getDownloadAvailability(e, downloadSettings),
     };
   });
 };
@@ -1243,13 +1255,16 @@ export const getTranslationDisplayNameFromXml = async (id) => {
 };
 
 /** Returns the absolute file path for a translation, or throws. */
-export const getXmlFilePath = (id) => {
-  if (typeof id === 'string' && /^NKJV?$/i.test(id.trim()) && !_catalogById.has('NKJV')) {
-    throw new Error('Translation not found');
-  }
+const getDownloadEntry = (id) => {
+  if (typeof id === 'string' && /^NKJV?$/i.test(id.trim()) && !hasNkjv()) throw new Error('Translation not found');
   const entry = getCatalogEntry(id);
   if (!entry) throw new Error('Translation not found');
-  if (entry.shortId === 'NKJV' && !NKJV_ALLOW_DOWNLOAD) {
+  return entry;
+};
+
+export const getXmlFilePath = (id, downloadSettings) => {
+  const entry = getDownloadEntry(id);
+  if (!getDownloadAvailability(entry, downloadSettings).redistributable) {
     throw Object.assign(new Error('This translation is available for online reading only'), { status: 403 });
   }
   return entry.filePath;
@@ -1257,10 +1272,10 @@ export const getXmlFilePath = (id) => {
 
 /** Lightweight metadata (no full parse on every call): books, chapters, verses. */
 const _metadataCache = new Map();
-export const getBibleMetadata = async (id) => {
-  const entry = getCatalogEntry(id);
-  if (!entry) throw new Error('Translation not found');
-  if (_metadataCache.has(entry.fileId)) return _metadataCache.get(entry.fileId);
+export const getBibleMetadata = async (id, downloadSettings) => {
+  const entry = getDownloadEntry(id);
+  const availability = getDownloadAvailability(entry, downloadSettings);
+  if (_metadataCache.has(entry.fileId)) return { ..._metadataCache.get(entry.fileId), ...availability };
   const books = await getBooks(entry.fileId);
   const hash = createHash('sha256');
   for await (const chunk of fs.createReadStream(entry.filePath)) hash.update(chunk);
@@ -1280,7 +1295,7 @@ export const getBibleMetadata = async (id) => {
     ...getNkjvAvailability(entry),
   };
   _metadataCache.set(entry.fileId, meta);
-  return meta;
+  return { ...meta, ...availability };
 };
 
 // ── Chapter section headings (bundled public-domain dataset from BSB USFM) ──

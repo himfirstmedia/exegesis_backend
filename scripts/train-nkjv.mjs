@@ -72,7 +72,7 @@ const blocks = (await readFile(process.argv[2], 'utf8')).split('Section 1 - Ment
 const eligible = blocks.filter(block => !/^\s*Genesis\s+0*5\s*:\s*0*20\b/i.test(block));
 const parsed = eligible.map(parse).filter(Boolean);
 const unique = parsed.filter(row => parsed.filter(other => other.ref === row.ref).length === 1);
-if (!hasNkjv()) throw new Error('Configure BIBLE_NKJV_XML_PATH before training');
+if (!hasNkjv()) throw new Error('Provide EnglishNKJBible.xml in the translation directory or set BIBLE_NKJV_XML_PATH before training');
 const scripture = new Map();
 try {
   for (let chapter = 1; chapter <= 15; chapter++) {

@@ -39,6 +39,17 @@ describe('localizeResponseMessage middleware', () => {
     expect(json).toHaveBeenLastCalledWith({ returnCode: 200, returnMessage: 'Plan fetched' });
   });
 
+  test('lets compact responses skip success messages while still translating errors', async () => {
+    const { res, json } = setup({ lang: 'fr' });
+    res.locals = { skipSuccessMessageTranslation: true };
+    await res.json({ returnCode: 200, returnMessage: 'Records fetched' });
+    expect(translateText).not.toHaveBeenCalled();
+    expect(json).toHaveBeenLastCalledWith({ returnCode: 200, returnMessage: 'Records fetched' });
+    res.statusCode = 409;
+    await res.json({ returnCode: 409, returnMessage: 'Reload before saving' });
+    expect(json).toHaveBeenLastCalledWith({ returnCode: 409, returnMessage: 'fr:Reload before saving' });
+  });
+
   test('localizes legacy Bible errors but not nested content or unwrapped records', async () => {
     const { res, json } = setup({ lang: 'ko', path: '/translations/catalog', statusCode: 400 });
     const data = { message: 'Reader note', bookName: 'John', translation: 'KJV' };

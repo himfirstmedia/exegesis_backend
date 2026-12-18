@@ -21,7 +21,7 @@ jest.mock('../../utils/translator.js', () => ({
 }));
 
 jest.mock('../../config/db.js', () => ({
-  prisma: {},
+  prisma: { siteSetting: { findMany: jest.fn().mockResolvedValue([]) } },
 }));
 
 jest.mock('./translation.js', () => ({

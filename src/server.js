@@ -1,5 +1,6 @@
 import express from "express";
 import cors from "cors";
+import { requestTiming } from "./services/requestTiming.js";
 import path from "path";
 import { fileURLToPath } from "url";
 import { pipeline } from "stream/promises";
@@ -98,6 +99,7 @@ const corsOptions = {
   credentials: true,
   methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
   allowedHeaders: ["Content-Type", "Authorization"],
+  exposedHeaders: ["Server-Timing"],
 };
 
 // Preflight must use the same allow-list as the actual routes — a
@@ -106,6 +108,7 @@ const corsOptions = {
 app.options("/{*path}", cors(corsOptions));
 
 app.use(cors(corsOptions));
+app.use(requestTiming);
 app.use(privateCache);
 
 // Stripe must receive the untouched request body for signature verification.

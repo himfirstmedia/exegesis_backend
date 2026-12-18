@@ -12,6 +12,7 @@
  * redistributable.
  */
 import fs from 'node:fs';
+import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -49,6 +50,10 @@ if (!fs.existsSync(xmlDir)) {
 const files = fs
   .readdirSync(xmlDir)
   .filter((name) => name.endsWith('.xml'))
+  // The local NKJV file isn't shipped. If it is ever staged or tracked,
+  // check-ignore stops matching it and the normal licence gate applies.
+  .filter((name) => name !== 'EnglishNKJBible.xml' ||
+    spawnSync('git', ['check-ignore', '--quiet', '--', path.join(xmlDir, name)], { cwd: backendRoot }).status !== 0)
   .sort();
 
 for (const fileName of files) {

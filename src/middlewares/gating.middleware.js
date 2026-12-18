@@ -11,8 +11,8 @@ const TIER_ORDER = {
   individual: 2, family: 2, group: 2,
   ...STUDY_TIER_ORDER,
 };
-const currentAccess = async (id, minimumTier) => {
-  const user = await prisma.systemUser.findUnique({
+const currentAccess = async (id, minimumTier, accountAccess) => {
+  const user = accountAccess ?? await prisma.systemUser.findUnique({
     where: { id }, select: { subscriptionTier: true, accessExpiresAt: true },
   });
   if (!user) return user;
@@ -30,7 +30,7 @@ export const requireTier = (minimumTier) => {
       if (Number(req.user?.userRole) === 1) return next();
       if (!req.user?.id) return res.status(401).json({ returnCode: 401, returnMessage: 'Sign in required' });
 
-      const user = await currentAccess(req.user.id, minimumTier);
+      const user = await currentAccess(req.user.id, minimumTier, req.accountAccess);
 
       if (!user) {
         return res.status(401).json({ returnCode: 401, returnMessage: "User not found" });
@@ -74,7 +74,7 @@ export const checkTier = (minimumTier) => {
         return next();
       }
 
-      const user = await currentAccess(req.user.id, minimumTier);
+      const user = await currentAccess(req.user.id, minimumTier, req.accountAccess);
 
       // accessExpiresAt null = no expiry (always valid)
       const notExpired = user?.accessExpiresAt == null ||
