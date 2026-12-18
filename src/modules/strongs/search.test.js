@@ -1,4 +1,5 @@
 jest.mock('../../config/db.js', () => ({ prisma: {
+  $queryRaw: jest.fn(),
   strongsDictionary: { findMany: jest.fn(), count: jest.fn() },
   verseWord: { findMany: jest.fn() },
   studyWord: { findMany: jest.fn() },
@@ -15,6 +16,7 @@ import { searchStrongs, getBookWords, getRandomWords } from './service.js';
 
 beforeEach(() => {
   jest.resetAllMocks();
+  prisma.$queryRaw.mockResolvedValue([]);
   prisma.studyWord.findMany.mockResolvedValue([]);
   prisma.verseWordStudy.findMany.mockResolvedValue([]);
   prisma.verseWordStudyEntry.findMany.mockResolvedValue([]);
@@ -23,20 +25,41 @@ beforeEach(() => {
 });
 
 it('caps search pages at two and preserves offset, total and the canonical language filter', async () => {
-  prisma.strongsDictionary.findMany.mockResolvedValue([
-    { strongsId: 'H3', verseExplanationWordStudies: [] },
-    { strongsId: 'H4', verseExplanationWordStudies: [] },
+  prisma.strongsDictionary.findMany.mockResolvedValueOnce(
+    Array.from({ length: 8 }, (_, i) => ({ strongsId: `H${i + 1}` })),
+  ).mockResolvedValueOnce([
+    { strongsId: 'H3', verseExplanationWordStudies: [], _count: { verseExplanationWordStudies: 0 } },
+    { strongsId: 'H4', verseExplanationWordStudies: [], _count: { verseExplanationWordStudies: 0 } },
   ]);
-  prisma.strongsDictionary.count.mockResolvedValue(8);
   translateSearchPage.mockImplementation(async entries => entries.map(entry => ({ ...entry, contentLanguage: 'hi' })));
   const result = await searchStrongs('thanks', 50, 2, 'hi', 'Hebrew');
   expect(prisma.strongsDictionary.findMany).toHaveBeenCalledWith(expect.objectContaining({
-    take: 2, skip: 2, where: expect.objectContaining({ strongsId: { startsWith: 'H', mode: 'insensitive' } }),
+    where: expect.objectContaining({ strongsId: { startsWith: 'H', mode: 'insensitive' } }),
   }));
+  expect(result.data.data.map(row => row.strongsId)).toEqual(['H3', 'H4']);
   expect(result.data).toMatchObject({ total: 8, hasNext: true, contentLanguage: 'hi' });
   expect(translateSearchPage).toHaveBeenCalledWith(expect.arrayContaining([
     expect.not.objectContaining({ verseExplanationWordStudies: expect.anything() }),
   ]), 'hi');
+});
+
+it('ranks study-only Jesus before incidental mentions and merges padded dictionary IDs before paging', async () => {
+  prisma.strongsDictionary.findMany.mockResolvedValueOnce([
+    { strongsId: 'G0001', shortDefinition: 'Alpha' },
+    { strongsId: 'G0025', shortDefinition: 'Love' },
+  ]).mockResolvedValueOnce([]);
+  prisma.$queryRaw.mockResolvedValueOnce([
+    { id: 'G25', wordId: 3n, heading: 'Love of Jesus — Agapao' },
+    { id: 'G2424', wordId: 4n, heading: 'Jesus — Iēsous' },
+  ]).mockResolvedValueOnce([{
+    key: 'G2424', total: 53, surfaceText: 'Jesus — Iēsous', customDefinition: 'The name of Jesus.',
+    bookName: 'Matthew', chapter: 1, verseNumber: 21,
+  }]);
+  const { data } = await searchStrongs('  jEsUs ', 1, 0, 'en', 'Greek');
+  expect(data).toMatchObject({ total: 3, hasNext: true, data: [{
+    strongsId: 'G2424', hasDictionaryEntry: false, contextualStudyCount: 53,
+    contextualStudies: [{ surfaceText: 'Jesus — Iēsous', reference: { bookName: 'Matthew' } }],
+  }] });
 });
 
 it('caps Browse at four fully translated rows and advances using the requested offset', async () => {

@@ -1,6 +1,12 @@
 jest.mock('../../services/cacheService.js', () => ({ cache: { get: jest.fn(), set: jest.fn() } }));
 jest.mock('../text-to-text-translation/service.js', () => ({ translateText: jest.fn() }));
 jest.mock('../../utils/translator.js', () => ({ translateText: jest.fn() }));
+jest.mock('../../config/db.js', () => ({ prisma: {
+  $queryRaw: jest.fn(),
+  strongsDictionary: { findMany: jest.fn(), count: jest.fn() },
+} }));
+import { prisma } from '../../config/db.js';
+import { searchStrongs } from './service.js';
 import { cache } from '../../services/cacheService.js';
 import { translateText } from '../text-to-text-translation/service.js';
 import { translateText as translateGlossText } from '../../utils/translator.js';
@@ -14,6 +20,28 @@ beforeEach(() => {
   cache.set.mockResolvedValue(true);
   translateText.mockImplementation(async ({ q, target }) => ({ translatedText: `HI:${q}`, target }));
   translateGlossText.mockImplementation(async q => `HI:${q}`);
+});
+
+it('translates a bounded Browse preview even when the entry exceeds the reader limit', async () => {
+  const longText = 'A long dictionary explanation. '.repeat(4000);
+  prisma.$queryRaw.mockResolvedValue([]);
+  prisma.strongsDictionary.findMany.mockResolvedValue([{
+    strongsId: 'H1', shortDefinition: 'father', fullDefinition: longText,
+    _count: { verseExplanationWordStudies: 800 },
+    verseExplanationWordStudies: [{
+      customDefinition: longText, explanation: { bookName: 'Genesis', chapter: 1, verseNumber: 1 },
+    }],
+  }]);
+  const { data } = await searchStrongs('dictionary', 2, 0, 'hi');
+  const { select } = prisma.strongsDictionary.findMany.mock.calls[1][0];
+  expect(select.verseExplanationWordStudies.take).toBe(1);
+  expect(select.verseReferences).toBeUndefined();
+  expect(select.verseExplanationWordStudies.select.explanation.select.crossReferences).toBeUndefined();
+  expect(data.data[0]).toMatchObject({
+    contentLanguage: 'hi', shortDefinition: 'HI:father', contextualStudyCount: 800,
+    contextualStudies: [{ customDefinition: expect.stringMatching(/^HI:A long.*…$/), reference: { chapter: 1 } }],
+  });
+  expect(data.data[0].fullDefinition).toBeUndefined();
 });
 
 it('returns complete translated search entries including grammar, glosses and nested prose', async () => {

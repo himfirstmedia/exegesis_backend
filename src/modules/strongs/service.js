@@ -1,6 +1,7 @@
 import { prisma } from '../../config/db.js';
 import { translateBibleTopics, translateStrongsData } from './translation.js';
 import { translateSearchPage } from './searchTranslation.js';
+import { rankStudies, searchPage, searchStudies } from './searchRanking.js';
 import { editionKey, getEditorialReferences, strongsAliases, strongsKey, withEditorialReferences } from './editorialWords.js';
 import { withStrongsGloss } from './surfaceText.js';
 import { canonicalStrongsId } from '../shared-study/normalization.js';
@@ -69,7 +70,7 @@ const toBrowsePreview = (entry, includeDefinition = false) => {
     ...word, shortDefinition: shortPreview(word.shortDefinition || fullDefinition, 180),
     ...(includeDefinition && !first?.customDefinition && fullDefinition && fullDefinition !== word.shortDefinition
       ? { fullDefinition: shortPreview(fullDefinition, 280) } : {}),
-    contextualStudyCount: contextualStudies.length,
+    contextualStudyCount: word.contextualStudyCount ?? contextualStudies.length,
     contextualStudies: first ? [{
       reference: first.reference, surfaceText: first.surfaceText, sortOrder: first.sortOrder,
       customDefinition: shortPreview(first.customDefinition, 220), themes: [],
@@ -306,12 +307,10 @@ export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', l
       },
     ];
 
-  const [data, total] = await Promise.all([
+  const { page, total } = await searchPage(where, trimmedQuery, language, offset, limit);
+  const [data, studies] = page.length ? await Promise.all([
     prisma.strongsDictionary.findMany({
-      where,
-      take: limit,
-      skip: offset,
-      orderBy: { strongsId: 'asc' },
+      where: { strongsId: { in: page.flatMap(row => strongsAliases(row.key)) } },
       select: {
         strongsId: true,
         originalWord: true,
@@ -321,75 +320,38 @@ export const searchStrongs = async (query, limit = 2, offset = 0, lang = 'en', l
         fullDefinition: true,
         language: true,
         partOfSpeech: true,
-        grammaticalCase: true,
-        gender: true,
-        number: true,
         usageCount: true,
-        crossReferences: true,
-        adminExplanation: true,
-        verseReferences: true,
+        _count: { select: { verseExplanationWordStudies: true } },
         verseExplanationWordStudies: {
-          orderBy: { sortOrder: 'asc' },
+          take: 1,
+          orderBy: [{ sortOrder: 'asc' }, { id: 'asc' }],
           select: {
-            surfaceText: true,
-            customDefinition: true,
-            sortOrder: true,
-            explanation: {
-              select: {
-                bookName: true,
-                chapter: true,
-                verseNumber: true,
-                bibleVersion: true,
-                themes: {
-                  orderBy: { sortOrder: 'asc' },
-                  select: { themeName: true },
-                },
-                crossReferences: {
-                  orderBy: { sortOrder: 'asc' },
-                  select: {
-                    bookName: true,
-                    chapter: true,
-                    verseNumber: true,
-                    referenceText: true,
-                    commentary: true,
-                  },
-                },
-              },
-            },
+            surfaceText: true, customDefinition: true, sortOrder: true,
+            explanation: { select: { bookName: true, chapter: true, verseNumber: true, bibleVersion: true } },
           },
         },
       },
     }),
-    prisma.strongsDictionary.count({ where }),
-  ]);
+    searchStudies(page),
+  ]) : [[], new Map()];
+  const byId = new Map(data.map(row => [row.strongsId, row]));
+  const previews = page.map(({ key }) => {
+    const row = strongsAliases(key).map(id => byId.get(id)).find(Boolean) || studyOnlyEntry(key);
+    const { verseExplanationWordStudies = [], _count, ...entry } = row;
+    const hit = studies.get(key);
+    const contextualStudies = hit ? [hit.study] : verseExplanationWordStudies.map(
+      ({ explanation, ...study }) => ({ ...study, reference: explanation }),
+    );
+    return toBrowsePreview(rankStudies({
+      ...entry, contextualStudies, contextualStudyCount: hit?.total ?? _count?.verseExplanationWordStudies,
+    }, trimmedQuery), true);
+  });
 
-  const enrichedData = data.map(({ verseExplanationWordStudies, ...entry }) => ({
-    ...entry,
-    contextualStudies: verseExplanationWordStudies.map((study) => ({
-      surfaceText: study.surfaceText,
-      customDefinition: study.customDefinition,
-      sortOrder: study.sortOrder,
-      reference: study.explanation
-        ? {
-            bookName: study.explanation.bookName,
-            chapter: study.explanation.chapter,
-            verseNumber: study.explanation.verseNumber,
-            bibleVersion: study.explanation.bibleVersion,
-          }
-        : null,
-      themes: study.explanation?.themes?.map((theme) => theme.themeName) || [],
-      crossReferences: study.explanation?.crossReferences?.map((reference) => ({
-        ref: `${reference.bookName} ${reference.chapter}:${reference.verseNumber}`,
-        text: reference.referenceText || reference.commentary || '',
-      })) || [],
-    })),
-  }));
-
-  const translated = await translateSearchPage(await editionEntries(enrichedData, translation), lang);
+  const translated = await translateSearchPage(await editionEntries(previews, translation), lang);
   return {
     status: 200,
     message: 'Strongs search results',
-    data: { data: translated, total, hasNext: offset + data.length < total, contentLanguage: lang },
+    data: { data: translated, total, hasNext: offset + page.length < total, contentLanguage: lang },
   };
 };
 
@@ -566,7 +528,7 @@ export const getBookWords = async (bookName, limit = 4, offset = 0, lang = 'en',
   }
 
   const enriched = withEditorialReferences(entries, references).map(withPassageSurface);
-  const rows = preview ? enriched.map(entry => toBrowsePreview(entry, view === 'study')) : enriched;
+  const rows = preview ? enriched.map(entry => toBrowsePreview(rankStudies(entry, term), view === 'study')) : enriched;
   const translated = await translateSearchPage(await editionEntries(rows, translation), lang);
   const hasNext = offset + entries.length < total && entries.length > 0;
   return {
