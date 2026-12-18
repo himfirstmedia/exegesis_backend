@@ -18,15 +18,19 @@ function afterCursor(cursor, activity, passage) {
 
 /** Rank only page candidates. Dated rows can stream from the activity index;
  * undated legacy rows still use their linked study creation date. */
-export function browseVerseExplanationPage(offset, size, cursor) {
+export function browseVerseExplanationPage(offset, size, cursor, versions = []) {
   const candidates = offset + size;
+  const edition = versions.length
+    ? Prisma.sql`AND lower(v.bible_version) IN (${Prisma.join(versions.map(id => id.toLowerCase()))})`
+    : Prisma.empty;
   return Promise.all([
     prisma.$queryRaw`
       WITH dated AS (
         SELECT id, book_name, chapter, verse_number,
                ${datedActivity} AS activity, NULL::timestamp AS study_created_on
-        FROM verse_explanations
+        FROM verse_explanations v
         WHERE (created_on IS NOT NULL OR updated_on IS NOT NULL)
+          ${edition}
           ${afterCursor(cursor, datedActivity, Prisma.sql`(book_name, chapter, verse_number, id)`)}
         ORDER BY activity DESC, book_name, chapter, verse_number, id
         LIMIT ${candidates}
@@ -36,6 +40,7 @@ export function browseVerseExplanationPage(offset, size, cursor) {
         FROM verse_explanations v
         LEFT JOIN passage_studies s ON s.id = v.shared_study_id
         WHERE v.created_on IS NULL AND v.updated_on IS NULL
+          ${edition}
           ${afterCursor(cursor, studyActivity, Prisma.sql`(v.book_name, v.chapter, v.verse_number, v.id)`)}
         ORDER BY activity DESC NULLS LAST, v.book_name, v.chapter, v.verse_number, v.id
         LIMIT ${candidates}
@@ -46,6 +51,8 @@ export function browseVerseExplanationPage(offset, size, cursor) {
       ORDER BY activity DESC NULLS LAST, book_name, chapter, verse_number, id
       LIMIT ${size} OFFSET ${offset}
     `,
-    prisma.verseExplanation.count(),
+    prisma.verseExplanation.count(versions.length
+      ? { where: { bibleVersion: { in: versions, mode: "insensitive" } } }
+      : undefined),
   ]);
 }

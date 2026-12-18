@@ -1554,6 +1554,8 @@ function writeExplanationCursor(row) {
 export const getAllVersesExplanation = async (data = {}, { publicList = false, compactList = false } = {}) => {
   const text = (value) => String(value ?? "").trim();
   const chapter = Number(data.chapter);
+  const verse = Number(data.verseNumber);
+  const version = compactList ? text(data.bibleVersion) : "";
   const page = parseInt(data.page, 10);
   const cursorPagination = data.listPreview === true && data.cursorPagination === true;
   const cursor = cursorPagination && data.cursor != null ? readExplanationCursor(data.cursor) : null;
@@ -1572,7 +1574,9 @@ export const getAllVersesExplanation = async (data = {}, { publicList = false, c
     publicList,
     compactList,
     allowSourceFallback: compactList && data.allowSourceFallback === true,
-    nkjvPreview: compactList && hasNkjv(),
+    versions: !version ? [] : /^(BSB|Berean)$/i.test(version) ? ["BSB", "Berean"]
+      : isNkjv(version) ? ["NKJV", "NKJ", "EnglishNKJBible"] : [version],
+    verse: compactList && Number.isSafeInteger(verse) && verse > 0 ? verse : null,
     listPreview: compactList || data.listPreview === true,
     cursorPagination,
     cursor,
@@ -1588,6 +1592,12 @@ async function loadVerseExplanationPage(options) {
   const whereClause = {};
   if (bookName) whereClause.bookName = bookName;
   if (chapter !== null) whereClause.chapter = chapter;
+  if (options.verse !== null) {
+    whereClause.AND = [{ OR: [
+      { verseNumber: options.verse },
+      { verseNumber: { lt: options.verse }, verseEnd: { gte: options.verse } },
+    ] }];
+  }
 
   const q = search && String(search).trim();
   if (q || (creatorName && String(creatorName).trim())) {
@@ -1598,7 +1608,6 @@ async function loadVerseExplanationPage(options) {
         ? [
             { bookName: { contains: q, mode: "insensitive" } },
             { bibleVersion: { contains: q, mode: "insensitive" } },
-            ...(options.nkjvPreview && isNkjv(q) ? [{ bibleVersion: { in: ["BSB", "Berean"] } }] : []),
             { exegesis: { explanationText: { contains: q, mode: "insensitive" } } },
           ]
         : []),
@@ -1615,15 +1624,17 @@ async function loadVerseExplanationPage(options) {
     if (creatorName && String(creatorName).trim()) {
       const ids = await findUserIdsByDisplayName(creatorName);
       whereClause.AND = [
+        ...(whereClause.AND || []),
         { OR: [{ createdBy: { in: ids } }, { updatedBy: { in: ids } }] },
       ];
     }
   }
 
   const useIndexedBrowse = listPreview && Object.keys(whereClause).length === 0;
+  if (options.versions.length) whereClause.bibleVersion = { in: options.versions, mode: "insensitive" };
   const limit = cursorPagination ? pageSizeNum + 1 : pageSizeNum;
   const [candidates, totalCount] = useIndexedBrowse
-    ? await browseVerseExplanationPage(offset, limit, cursor)
+    ? await browseVerseExplanationPage(offset, limit, cursor, options.versions)
     : await rankFilteredExplanations(whereClause, offset, limit, cursor);
   const explanations = candidates.slice(0, pageSizeNum);
 
@@ -1666,15 +1677,9 @@ async function loadVerseExplanationPage(options) {
       nextCursor: candidates.length > pageSizeNum ? writeExplanationCursor(explanations.at(-1)) : null,
     }),
   });
-  const result = await localizeVerseExplanationPage(serialized, {
+  return localizeVerseExplanationPage(serialized, {
     lang, includeSource, listPreview, publicList, compactList, allowSourceFallback: options.allowSourceFallback,
   });
-  if (options.nkjvPreview) {
-    for (const item of result.data.explanations) {
-      item.nkjvPreview = /^(BSB|Berean)$/i.test(item.bibleVersion);
-    }
-  }
-  return result;
 }
 
 function compareExplanationRows(a, b) {

@@ -353,6 +353,23 @@ describe("getAllVersesExplanation localization", () => {
     });
   });
 
+  test("matches Berean aliases and verse ranges alongside text and creator filters", async () => {
+    prisma.verseExplanation.findMany.mockResolvedValue([record()]);
+    prisma.systemUser.findMany.mockResolvedValue([]);
+    hasNkjv.mockReturnValue(true);
+    const result = await getAllVersesExplanation({
+      bibleVersion: "Berean", bookName: "1 Kings", chapter: "22", verseNumber: "52",
+      creatorName: "Eve", search: "Ahaziah",
+    }, { compactList: true });
+    expect(prisma.verseExplanation.findMany.mock.calls[0][0].where).toMatchObject({
+      bibleVersion: { in: ["BSB", "Berean"] }, bookName: "1 Kings", chapter: 22,
+      AND: [{ OR: [{ verseNumber: 52 }, { verseNumber: { lt: 52 }, verseEnd: { gte: 52 } }] },
+        { OR: [{ createdBy: { in: [] } }, { updatedBy: { in: [] } }] }],
+      OR: expect.arrayContaining([{ bookName: { contains: "Ahaziah", mode: "insensitive" } }]),
+    });
+    expect(result.data.explanations[0]).not.toHaveProperty("nkjvPreview");
+  });
+
   test("filters by creator/updater display name and searches names", async () => {
     prisma.verseExplanation.findMany.mockResolvedValue([record()]);
     prisma.verseExplanation.count.mockResolvedValue(1);
