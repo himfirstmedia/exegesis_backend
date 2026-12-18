@@ -3,10 +3,64 @@ jest.mock('../config/email.js', () => ({
   getTransporter: () => ({ sendMail: mockSendMail }),
   buildMailOptions: (options) => options,
 }));
-jest.mock('../config/db.js', () => ({ prisma: {} }));
+jest.mock('../config/db.js', () => ({ prisma: {
+  message: { findMany: jest.fn(), updateMany: jest.fn() },
+} }));
 
-const { sendEmail } = require('./emailService.js');
+const { sendEmail, processPendingMessages } = require('./emailService.js');
+const { prisma } = require('../config/db.js');
 const { emailTemplates, EMAIL_LOGO_URL } = require('../utils/emailTemplates.js');
+
+describe('email queue ownership', () => {
+  let row;
+  beforeEach(() => {
+    mockSendMail.mockClear();
+    row = { id: 145n, recipient: 'reader@example.com', message: 'Reset', subject: 'Reset',
+      status: 'PENDING', sendCount: 0n, failCount: 0, sentOn: null };
+    prisma.message.findMany.mockImplementation(async () => [{ ...row }]);
+    prisma.message.updateMany.mockImplementation(async ({ where, data }) => {
+      if (Object.entries(where).some(([key, value]) => row[key] !== value)) return { count: 0 };
+      row = { ...row, ...data, sendCount: row.sendCount + BigInt(data.sendCount?.increment ?? 0) };
+      return { count: 1 };
+    });
+  });
+
+  test('two workers reading one pending reset submit it once', async () => {
+    const results = await Promise.all([processPendingMessages(), processPendingMessages()]);
+    expect(mockSendMail).toHaveBeenCalledTimes(1);
+    expect(results.map(r => r.processed).sort()).toEqual([0, 1]);
+    expect(row).toMatchObject({ status: 'SENT', sendCount: 1n, sentOn: expect.any(Date) });
+  });
+
+  test('a stale pending snapshot cannot replay a delivered message', async () => {
+    const stale = { ...row };
+    await processPendingMessages();
+    prisma.message.findMany.mockResolvedValueOnce([stale]);
+    await processPendingMessages();
+    expect(mockSendMail).toHaveBeenCalledTimes(1);
+    expect(row.status).toBe('SENT');
+  });
+
+  test('a greeting timeout permits a later retry and success clears the old error', async () => {
+    mockSendMail.mockRejectedValueOnce(new Error('Greeting never received'));
+    await processPendingMessages();
+    expect(row).toMatchObject({ status: 'PENDING', failCount: 1, sentOn: null });
+    await processPendingMessages();
+    expect(row).toMatchObject({ status: 'SENT', sendCount: 2n, lastError: null });
+  });
+
+  test('a failed status write after SMTP acceptance never requeues the message', async () => {
+    mockSendMail.mockImplementationOnce(async () => {
+      prisma.message.updateMany.mockRejectedValueOnce(new Error('write failed'));
+    });
+    await expect(processPendingMessages()).rejects.toThrow('write failed');
+    expect(row.status).toBe('SENDING');
+    // Simulate the next scan returning the abandoned claim after its timeout.
+    await processPendingMessages();
+    expect(mockSendMail).toHaveBeenCalledTimes(1);
+    expect(row).toMatchObject({ status: 'FAILED', lastError: expect.stringContaining('Delivery unknown') });
+  });
+});
 
 const templateArguments = {
   verification: ['123456', 'Reader'],

@@ -5,10 +5,12 @@ const toPositiveInt = (value, fallback) => {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 };
 
+const mailPort = toPositiveInt(process.env.MAIL_PORT, 587);
+
 export const emailConfig = {
   host: process.env.MAIL_HOST || "smtp.gmail.com",
-  port: toPositiveInt(process.env.MAIL_PORT, 587),
-  secure: false,
+  port: mailPort,
+  secure: mailPort === 465, // Implicit TLS on 465; STARTTLS on 587.
   auth: {
     user: process.env.MAIL_USERNAME,
     pass: process.env.MAIL_PASSWORD,
@@ -40,10 +42,6 @@ const createTransportOptions = () => ({
   connectionTimeout: emailConfig.connectionTimeout,
   greetingTimeout: emailConfig.greetingTimeout,
   socketTimeout: emailConfig.socketTimeout,
-  tls: {
-    // Only reject in production
-    rejectUnauthorized: process.env.NODE_ENV === "production",
-  },
 });
 
 /**
