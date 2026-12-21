@@ -10,6 +10,7 @@ const bsbSuffixLoose = String.raw`${space}*(?:\(${bsbLabel}\)|${space}${bsbLabel
 const referenceCore = String.raw`([^\r\n]+?)[^\S\r\n]+(\d+):(\d+)(?:[^\S\r\n]*[-–—][^\S\r\n]*(\d+))?`;
 const referencePattern = new RegExp(`^${referenceCore}(?:${bsbSuffix})?$`, 'i');
 const explicitBsbHeading = new RegExp(`^${referenceCore}${bsbSuffix}$`, 'i');
+const inlineBsbHeading = new RegExp(`^(${referenceCore}${bsbSuffix})${space}+(\\S.*)$`, 'i');
 const headingReference = new RegExp(`^${referenceCore}(?=${space}|$)`, 'i');
 const verseSpan = String.raw`\d+(?:${space}*[-–—]${space}*\d+)?`;
 const singleChapterBook = String.raw`(?:Obadiah|Philemon|[23]${space}+John|Jude)`;
@@ -144,8 +145,19 @@ function parseList(text, label) {
   const markedHeading = /^(?:\d+[.)]|[*•●-])[ \t]+(\S[^\n]*)$/gm;
   const titleCaseHeading = /^(\p{Lu}[\p{L}’'-]*(?:[ \t]+(?:\p{Lu}[\p{L}’'-]*|a|an|and|as|at|by|for|from|in|of|on|or|the|to|with))+)$/gmu;
   // Bullets and numbers mark boundaries without constraining the count or order.
-  return labeledItems(text, text.search(markedHeading) !== -1 ? markedHeading : titleCaseHeading,
-    ([, title], body) => `${title.trim()}\n\n${body}`, label);
+  const pattern = text.search(markedHeading) !== -1 ? markedHeading : titleCaseHeading;
+  const matches = [...text.matchAll(pattern)];
+  if (!matches.length || text.slice(0, matches[0].index).trim()) throw new Error(`Expected ${label}.`);
+  return matches.map((match, i) => {
+    const [full, rawTitle] = match;
+    const continuation = clean(text.slice(match.index + full.length, matches[i + 1]?.index));
+    // A numbered line may carry "Title: body" inline or leave the body below.
+    const inline = /^([^:\n]+?):[ \t]+(\S.*)$/.exec(rawTitle);
+    const title = (inline?.[1] ?? rawTitle).trim();
+    const body = clean([inline?.[2], continuation].filter(Boolean).join('\n'));
+    if (!body) throw new Error(`Missing text for ${label} item ${i + 1}.`);
+    return `${title}\n\n${body}`;
+  });
 }
 
 const strongIdList = String.raw`[HG]\d+[a-z]?(?:\s*(?:[/+,;&]|\band\b)\s*[HG]\d+[a-z]?)*`;
@@ -557,7 +569,8 @@ export function parseExplanationDocument(text, { isVerse, range, onWarning, skip
     try {
       const headingText = lines[0].replace(bullet, '');
       const explicitEdition = isExplicitBsbHeading(headingText);
-      const referenceText = explicitEdition ? headingText : headingReference.exec(headingText)?.[0];
+      const inlineHeading = explicitEdition ? null : inlineBsbHeading.exec(headingText);
+      const referenceText = inlineHeading ? inlineHeading[1] : explicitEdition ? headingText : headingReference.exec(headingText)?.[0];
       const headingError = `Expected a BSB verse heading ending in BSB, (BSB), or Berean Standard Bible, got: ${lines[0] || '(empty)'}`;
       if (!referenceText) throw new Error(headingError);
       const reference = parseExplanationReference(referenceText);
@@ -571,7 +584,8 @@ export function parseExplanationDocument(text, { isVerse, range, onWarning, skip
       if (selected) {
         for (let number = reference.verseNumber; number <= (reference.verseEnd ?? reference.verseNumber); number++) covered.add(number);
       }
-      if (!explicitEdition) throw new Error(headingError);
+      if (!explicitEdition && !inlineHeading) throw new Error(headingError);
+      if (inlineHeading) lines.splice(1, 0, inlineHeading[inlineHeading.length - 1].trim());
       // After the first validation error, only keep scanning verse headings
       // so the range check can still report every absent explanation.
       if (firstError) continue;

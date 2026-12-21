@@ -339,6 +339,29 @@ test('imports inline word-study definitions and cross-reference quotations from 
   });
 });
 
+test('imports a verse heading with its quotation on the same line', () => {
+  const text = document().replace('Ecclesiastes 6:10 (BSB)\nThe printed verse text in the document.',
+    'Ecclesiastes 6:10 BSB The printed verse text in the document.');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry).toMatchObject({
+    bookName: 'Ecclesiastes', chapter: 6, verseNumber: 10,
+    sourceVerseText: 'The printed verse text in the document.',
+  });
+});
+
+test('imports inline practical applications and takeaways', () => {
+  const text = document()
+    .replace('1. Act with humility\nAsk for help instead of relying on yourself.',
+      '1. Act with humility: Ask for help instead of relying on yourself.')
+    .replace('1. Trust God\nHis wisdom is greater than ours.',
+      '1. Trust God: His wisdom is greater than ours.');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.practicalApps[0].applicationText)
+    .toBe('Act with humility\n\nAsk for help instead of relying on yourself.');
+  expect(entry.studyMetadata.takeaways[0])
+    .toBe('Trust God\n\nHis wisdom is greater than ours.');
+});
+
 test('accepts a descriptive suffix after a cross-reference heading', () => {
   const text = document().replace('Psalm 115:3 (BSB)', 'Psalm 115:3 (BSB) – God’s Sovereign Rule');
   const [entry] = parseExplanationDocument(text, { isVerse });
