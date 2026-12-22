@@ -41,6 +41,9 @@ export const speak = async (req, res) => {
 };
 
 export const speakWithTimings = async (req, res) => {
+  const client = new AbortController();
+  const disconnect = () => client.abort();
+  res.once("close", disconnect);
   try {
     const { text, voiceId, speed } = req.body;
     if (!text || !text.trim()) {
@@ -60,26 +63,31 @@ export const speakWithTimings = async (req, res) => {
       req.body.priority === "high" ? "high" : "low",
       req.body.provider,
       language,
+      client.signal,
     );
+    if (client.signal.aborted) return;
     return res.status(200).json({
       audioBase64: result.audioBuffer.toString("base64"),
       wordOffsetsMs: result.wordOffsetsMs,
       provider: result.provider,
     });
   } catch (error) {
+    if (client.signal.aborted) return;
     // Silence / failed conversion for Lordsbook, Edge rate-limits and network
     // timeouts are all retryable: surface 503 so the client falls back to
     // device TTS instead of treating the audio as permanently broken.
     const isRetryable =
       error?.statusCode === 503 ||
       /silent|empty audio|conversion failed|timeout/i.test(error.message);
-    const status = isRetryable
+    const status = ttsService.classifyEdgeError(error).code === "rate_limited" ? 429 : isRetryable
       ? 503
       : error?.statusCode || (req.body.provider ? 503 : 500);
     console.warn(
       `[TTS] timed speak failed (${error?.code || "error"}): ${error.message}`,
     );
     return res.status(status).json(formatApiResponse({ status, message: "Timed TTS synthesis failed: " + error.message }));
+  } finally {
+    res.off("close", disconnect);
   }
 };
 

@@ -47,8 +47,10 @@ const getTtsProvider = () => {
   return lordsbookEnabled ? "lordsbook" : "edge";
 };
 
+const isEnglishNarrator = id => /^[ab][fm]_(?!santa$)[a-z0-9_]+$/i.test(id);
 const getDefaultLordsbookVoice = () =>
-  process.env.LORDSBOOK_DEFAULT_VOICE || DEFAULT_LORDSBOOK_VOICE;
+  isEnglishNarrator(process.env.LORDSBOOK_DEFAULT_VOICE)
+    ? process.env.LORDSBOOK_DEFAULT_VOICE : DEFAULT_LORDSBOOK_VOICE;
 
 // The app may still hold a persisted "lordsbook" provider lock after the
 // server switches it off. Fall back to Edge (don't fail the verse) and warn
@@ -128,7 +130,9 @@ const transformTextForTTS = (text) => {
   );
 };
 
-const transformTextForEdge = transformTextForTTS;
+// Preserve sentence boundaries and native intonation outside English.
+const transformTextForEdge = (text, voice) =>
+  voice.startsWith("en-") ? transformTextForTTS(text) : text;
 
 const getFromCache = (key) => {
   const entry = TTS_CACHE.get(key);
@@ -254,10 +258,20 @@ const EDGE_VOICES = [
   // voice in the same language (see resolveEdgeVoiceForLanguage).
   edgeVoice("Dmitry (Male)", "ru-RU-DmitryNeural", "ru"),
   edgeVoice("Svetlana (Female)", "ru-RU-SvetlanaNeural", "ru"),
-  edgeVoice("Alvaro (Male)", "es-ES-AlvaroNeural", "es"),
-  edgeVoice("Elvira (Female)", "es-ES-ElviraNeural", "es"),
-  edgeVoice("Henri (Male)", "fr-FR-HenriNeural", "fr"),
-  edgeVoice("Denise (Female)", "fr-FR-DeniseNeural", "fr"),
+  edgeVoice("Álvaro · España (Male)", "es-ES-AlvaroNeural", "es"),
+  edgeVoice("Elvira · España (Female)", "es-ES-ElviraNeural", "es"),
+  edgeVoice("Jorge · México (Male)", "es-MX-JorgeNeural", "es"),
+  edgeVoice("Dalia · México (Female)", "es-MX-DaliaNeural", "es"),
+  edgeVoice("Gonzalo · Colombia (Male)", "es-CO-GonzaloNeural", "es"),
+  edgeVoice("Salomé · Colombia (Female)", "es-CO-SalomeNeural", "es"),
+  edgeVoice("Tomás · Argentina (Male)", "es-AR-TomasNeural", "es"),
+  edgeVoice("Elena · Argentina (Female)", "es-AR-ElenaNeural", "es"),
+  edgeVoice("Henri · France (Male)", "fr-FR-HenriNeural", "fr"),
+  edgeVoice("Denise · France (Female)", "fr-FR-DeniseNeural", "fr"),
+  edgeVoice("Antoine · Canada (Male)", "fr-CA-AntoineNeural", "fr"),
+  edgeVoice("Sylvie · Canada (Female)", "fr-CA-SylvieNeural", "fr"),
+  edgeVoice("Nam Minh (Male)", "vi-VN-NamMinhNeural", "vi"),
+  edgeVoice("Hoai My (Female)", "vi-VN-HoaiMyNeural", "vi"),
   edgeVoice("Conrad (Male)", "de-DE-ConradNeural", "de"),
   edgeVoice("Katja (Female)", "de-DE-KatjaNeural", "de"),
   edgeVoice("Antonio (Male)", "pt-BR-AntonioNeural", "pt"),
@@ -322,6 +336,7 @@ const EDGE_DEFAULT_VOICE_BY_LANGUAGE = {
   ru: "ru-RU-DmitryNeural",
   es: "es-ES-AlvaroNeural",
   fr: "fr-FR-HenriNeural",
+  vi: "vi-VN-NamMinhNeural",
   de: "de-DE-ConradNeural",
   pt: "pt-BR-AntonioNeural",
   it: "it-IT-DiegoNeural",
@@ -527,9 +542,9 @@ const pollLordsbookQueue = () => {
   }
 };
 
-const runLordsbookConstrained = (job, priority = "low") =>
+const runLordsbookConstrained = (job, priority, cacheKey) =>
   new Promise((resolve, reject) => {
-    const item = { job, resolve, reject, priority };
+    const item = { job, resolve, reject, priority, cacheKey };
     if (priority === "high") {
       const firstLow = lordsbookQueue.findIndex(
         (queued) => queued.priority !== "high",
@@ -646,7 +661,7 @@ export const resolveLordsbookVoice = (voiceId, language) => {
   const mapped = LEGACY_LORDSBOOK_VOICE_ALIASES[voiceId];
   const candidate = mapped ||
     (voiceId && /^[a-z]{2}_[a-z0-9_]+$/i.test(voiceId) ? voiceId : null);
-  if (candidate) {
+  if (candidate && !/^[ae]m_santa$/i.test(candidate)) {
     const candidateLanguage =
       LORDSBOOK_LANGUAGE_BY_VOICE_PREFIX[candidate.slice(0, 2).toLowerCase()];
     // Keep the explicitly chosen narrator when no language was requested or
@@ -982,23 +997,38 @@ const edgeVoiceFromRequest = (voiceId) => {
 const normalizeTtsLanguage = (language) => {
   if (typeof language !== "string") return null;
   const primary = language.trim().toLowerCase().split(/[-_]/)[0];
+  if (primary === "tl") return "fil";
   return Object.hasOwn(EDGE_DEFAULT_VOICE_BY_LANGUAGE, primary) ? primary : null;
 };
 
 export const hasEdgeVoiceForLanguage = language => Boolean(normalizeTtsLanguage(language));
 
 export const getPronunciationProvider = language =>
-  getEffectiveTtsProvider() === "lordsbook" && normalizeLordsbookLanguage(language)
+  getEffectiveTtsProvider() === "lordsbook" && normalizeTtsLanguage(language) === "en"
     ? "lordsbook"
     : "edge";
 
 const edgeVoiceLanguage = (voiceId) =>
   EDGE_VOICES.find((voice) => voice.voiceId === voiceId)?.language || null;
 
+// The gateway accepts foreign voice IDs but can still apply English phonetics.
+// Route both audio endpoints identically, including older saved provider locks.
+function narrationLanguage(language, voiceId) {
+  return language || edgeVoiceLanguage(voiceId) ||
+    LORDSBOOK_LANGUAGE_BY_VOICE_PREFIX[String(voiceId).split("_")[0]] || null;
+}
+
+const regionalVoice = (language, female = false) => {
+  const tag = String(language).replace("_", "-").toLowerCase();
+  if (!tag.includes("-")) return undefined;
+  return EDGE_VOICES.find(v => v.voiceId.toLowerCase().startsWith(`${tag}-`) &&
+    (!female || v.name.endsWith("(Female)")))?.voiceId;
+};
+
 export const defaultEdgeVoiceForLanguage = (language) => {
   const primary = normalizeTtsLanguage(language);
   return (
-    (primary && EDGE_DEFAULT_VOICE_BY_LANGUAGE[primary]) || DEFAULT_EDGE_VOICE
+    regionalVoice(language) || (primary && EDGE_DEFAULT_VOICE_BY_LANGUAGE[primary]) || DEFAULT_EDGE_VOICE
   );
 };
 
@@ -1012,7 +1042,14 @@ export const resolveEdgeVoiceForLanguage = (voiceId, language) => {
   if (isEdgeVoice(voiceId) && edgeVoiceLanguage(voiceId) === primary) {
     return voiceId;
   }
-  return EDGE_DEFAULT_VOICE_BY_LANGUAGE[primary];
+  // Preserve the requested gender when migrating old female narrators.
+  if (voiceId?.[1] === "f" && LORDSBOOK_LANGUAGE_BY_VOICE_PREFIX[voiceId.slice(0, 2)] === primary) {
+    const regional = regionalVoice(language, true);
+    if (regional) return regional;
+    const replacement = EDGE_VOICES.find(v => v.language === primary && v.name.endsWith("(Female)"));
+    if (replacement) return replacement.voiceId;
+  }
+  return defaultEdgeVoiceForLanguage(language);
 };
 
 // ── Public API ─────────────────────────────────────────────────────────────
@@ -1026,13 +1063,14 @@ export const getStatus = () => ({
 });
 
 export const getVoices = async (language) => {
-  if (typeof language !== 'string' || !language.trim()) return getProviderVoices();
-  const primary = language.trim().toLowerCase().split(/[-_]/)[0];
-  const edge = EDGE_VOICES.filter(voice => voice.language === primary);
-  if (!normalizeLordsbookLanguage(primary)) return edge;
-  const voices = (await getProviderVoices()).filter(voice => voice.language === primary ||
-    LORDSBOOK_LANGUAGE_BY_VOICE_PREFIX[voice.voiceId.split('_')[0]] === primary);
-  return voices.length ? voices : edge;
+  const primary = normalizeTtsLanguage(language);
+  if (typeof language === "string" && language.trim() && primary !== "en") {
+    return EDGE_VOICES.filter(voice => voice.language === primary);
+  }
+  const english = (await getProviderVoices()).filter(voice =>
+    voice.language === "en" || isEnglishNarrator(voice.voiceId));
+  const voices = english.length ? english : EDGE_VOICES.filter(v => v.language === "en");
+  return primary ? voices : [...voices, ...EDGE_VOICES.filter(v => v.language !== "en")];
 };
 
 async function getProviderVoices() {
@@ -1137,13 +1175,34 @@ const transcodeWavToMp3 = (wavBuffer) =>
     ffmpeg.stdin.end(wavBuffer);
   });
 
+// A shared synthesis belongs to all listeners, not just the first HTTP request.
+// Release its worker only after the last listener switches voice or stops.
+const listenForAudio = async (entry, cacheKey, signal) => {
+  entry.listeners++;
+  const disconnect = () => {
+    if (--entry.listeners || lordsbookSynthesisInFlight.get(cacheKey) !== entry) return;
+    lordsbookSynthesisInFlight.delete(cacheKey);
+    entry.controller.abort();
+    const index = lordsbookQueue.findIndex(item => item.cacheKey === cacheKey);
+    if (index >= 0) lordsbookQueue.splice(index, 1)[0].reject(entry.controller.signal.reason);
+  };
+  signal?.addEventListener("abort", disconnect, { once: true });
+  try {
+    return await entry.request;
+  } finally {
+    signal?.removeEventListener("abort", disconnect);
+  }
+};
+
 const synthesizeLordsbook = async (
   text,
   voiceId,
   speed = DEFAULT_TTS_SPEED,
   priority = "low",
   lang = null,
+  signal,
 ) => {
+  signal?.throwIfAborted();
   const voice = resolveLordsbookVoice(voiceId, lang);
   const resolvedLang = resolveLordsbookRequestLanguage(lang, voice);
   const cacheKey = getCacheKey(text, voice, speed, "lordsbook-mp3");
@@ -1151,22 +1210,37 @@ const synthesizeLordsbook = async (
   if (cached) return cached;
 
   const pending = lordsbookSynthesisInFlight.get(cacheKey);
-  if (pending) return pending;
+  if (pending) {
+    // A verse requested for playback can already be queued as speculative work.
+    if (priority === "high") {
+      pending.priority = "high";
+      const index = lordsbookQueue.findIndex(item => item.cacheKey === cacheKey && item.priority === "low");
+      if (index >= 0) {
+        const [item] = lordsbookQueue.splice(index, 1);
+        item.priority = "high";
+        const firstLow = lordsbookQueue.findIndex(other => other.priority === "low");
+        lordsbookQueue.splice(firstLow < 0 ? lordsbookQueue.length : firstLow, 0, item);
+      }
+    }
+    return listenForAudio(pending, cacheKey, signal);
+  }
   if (lordsbookBreakerOpen()) {
     throw new Error("Lordsbook TTS breaker is open");
   }
 
-  const request = (async () => {
+  const entry = { listeners: 0, priority, controller: new AbortController() };
+  entry.request = (async () => {
     try {
+      // A cached voice switch must not wait for a synthesis worker.
+      const redisAudio = await getRedisAudio(cacheKey);
+      entry.controller.signal.throwIfAborted();
+      if (redisAudio) {
+        setInCache(cacheKey, redisAudio);
+        return redisAudio;
+      }
       const synthesized = await runLordsbookConstrained(async () => {
         if (lordsbookBreakerOpen()) {
           throw new Error("Lordsbook TTS breaker is open");
-        }
-        const redisAudio = await getRedisAudio(cacheKey);
-        if (redisAudio) {
-          setInCache(cacheKey, redisAudio);
-          recordLordsbookSuccess();
-          return { cachedAudio: redisAudio };
         }
 
         // Apply the same sentence-pause compression Edge uses (commas instead
@@ -1182,6 +1256,7 @@ const synthesizeLordsbook = async (
           hash,
         } = await synthesizeLordsbookSpeech({
           text: upstreamText,
+          signal: entry.controller.signal,
           voice,
           speed: clampedSpeed,
           // Do NOT forward `lang`: the gateway ignores it for synthesis
@@ -1199,9 +1274,7 @@ const synthesizeLordsbook = async (
           `[TTS] Lordsbook ${cacheLog} voice=${voice} lang=${resolvedLang} hash=${hash} queue=${lordsbookActive}/${LORDSBOOK_MAX_CONCURRENCY}`,
         );
         return { wavBuffer };
-      }, priority);
-
-      if (synthesized.cachedAudio) return synthesized.cachedAudio;
+      }, entry.priority, cacheKey);
 
       // Transcode OUTSIDE the concurrency slot: the upstream worker is free to
       // start the next queued verse while ffmpeg runs locally, which roughly
@@ -1212,7 +1285,7 @@ const synthesizeLordsbook = async (
       recordLordsbookSuccess();
       return mp3Buffer;
     } catch (error) {
-      if (error.message !== "Lordsbook TTS breaker is open") {
+      if (!entry.controller.signal.aborted && error.message !== "Lordsbook TTS breaker is open") {
         console.warn(
           `[TTS] Lordsbook synthesis error priority=${priority}: ${error.message}`,
         );
@@ -1223,14 +1296,14 @@ const synthesizeLordsbook = async (
       }
       throw error;
     } finally {
-      if (lordsbookSynthesisInFlight.get(cacheKey) === request) {
+      if (lordsbookSynthesisInFlight.get(cacheKey) === entry) {
         lordsbookSynthesisInFlight.delete(cacheKey);
       }
     }
   })();
 
-  lordsbookSynthesisInFlight.set(cacheKey, request);
-  return request;
+  lordsbookSynthesisInFlight.set(cacheKey, entry);
+  return listenForAudio(entry, cacheKey, signal);
 };
 
 // ── Edge TTS synthesis (serialized client pool) ───────────────────────────
@@ -1257,7 +1330,7 @@ const synthesizeEdge = async (
   const rate =
     ratePercent === 0 ? "+0%" : `${ratePercent > 0 ? "+" : ""}${ratePercent}%`;
   // Compress sentence-boundary pauses before synthesis (see helper comment)
-  const transformedText = transformTextForEdge(text);
+  const transformedText = transformTextForEdge(text, voiceId);
 
   assertEdgeNotCoolingDown();
 
@@ -1341,12 +1414,14 @@ export const synthesizeWithTimings = async (
   priority = "low",
   providerLock = null,
   language = null,
+  signal,
 ) => {
   const requestedProvider =
     providerLock === "lordsbook" || providerLock === "edge"
       ? providerLock
       : null;
-  const provider = language && !normalizeLordsbookLanguage(language)
+  language = narrationLanguage(language, voiceId);
+  const provider = language && normalizeTtsLanguage(language) !== "en"
     ? "edge" : requestedProvider || getEffectiveTtsProvider();
 
   if (provider === "lordsbook") {
@@ -1363,11 +1438,13 @@ export const synthesizeWithTimings = async (
             speed,
             priority,
             language,
+            signal,
           ),
           wordOffsetsMs: [],
           provider: "lordsbook",
         };
       } catch (error) {
+        signal?.throwIfAborted();
         // Never hold a client-locked Lordsbook request hostage when the
         // breaker is open or the upstream is down: serve Edge for this
         // request and report provider="edge". The app sees the mismatch,
@@ -1381,7 +1458,8 @@ export const synthesizeWithTimings = async (
   }
 
   const primaryVoice = resolveEdgeVoiceForLanguage(voiceId, language);
-  const fallbackVoice = defaultEdgeVoiceForLanguage(language);
+  const fallbackVoice = ["es", "fr"].includes(edgeVoiceLanguage(primaryVoice))
+    ? primaryVoice : defaultEdgeVoiceForLanguage(language);
   const candidates = [...new Set([primaryVoice, fallbackVoice])];
   for (let i = 0; i < candidates.length; i += 1) {
     const edgeVoice = candidates[i];
@@ -1427,7 +1505,7 @@ const synthesizeWithTimingsOnce = async (
   const rate =
     ratePercent === 0 ? "+0%" : `${ratePercent > 0 ? "+" : ""}${ratePercent}%`;
   // Compress sentence-boundary pauses before synthesis (see helper comment)
-  const transformedText = transformTextForEdge(text);
+  const transformedText = transformTextForEdge(text, edgeVoice);
 
   const result = await acquireTimedClient(
     edgeVoice,
@@ -1505,7 +1583,8 @@ export const synthesize = async (
     providerLock === "lordsbook" || providerLock === "edge"
       ? providerLock
       : null;
-  const provider = language && !normalizeLordsbookLanguage(language)
+  language = narrationLanguage(language, voiceId);
+  const provider = language && normalizeTtsLanguage(language) !== "en"
     ? "edge" : requestedProvider || getEffectiveTtsProvider();
   if (provider === "lordsbook") {
     if (getTtsProvider() !== "lordsbook") {
@@ -1539,7 +1618,7 @@ export const synthesize = async (
       text,
       edgeVoice,
       speed,
-      defaultEdgeVoiceForLanguage(language),
+      ["es", "fr"].includes(edgeVoiceLanguage(edgeVoice)) ? edgeVoice : defaultEdgeVoiceForLanguage(language),
       priority,
     ),
     provider: "edge",

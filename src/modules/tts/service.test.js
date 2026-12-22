@@ -148,6 +148,26 @@ describe("TTS voice defaults", () => {
     expect(await getVoices("zz")).toEqual([]);
   });
 
+  test.each([
+    ["es-MX", "ef_dora", "es-MX-DaliaNeural"],
+    ["es-CO", "bm_george", "es-CO-GonzaloNeural"],
+    ["es", "es-AR-ElenaNeural", "es-AR-ElenaNeural"],
+    ["fr-CA", "ff_siwis", "fr-CA-SylvieNeural"],
+    ["fr", "ff_siwis", "fr-FR-DeniseNeural"],
+    ["pt", "pf_dora", "pt-BR-FranciscaNeural"],
+    ["ja", "jf_alpha", "ja-JP-NanamiNeural"],
+    ["tl", "bm_george", "fil-PH-AngeloNeural"],
+  ])("uses matching voices despite stale provider locks for %s", async (language, stale, expected) => {
+    process.env.LORDSBOOK_TTS_ENABLE = "true";
+    const voices = await getVoices(language);
+    expect(voices.map(v => v.voiceId)).toContain(expected);
+    expect(voices.every(v => v.source === "edge" && v.language === voices[0].language)).toBe(true);
+    expect(resolveEdgeVoiceForLanguage(stale, language)).toBe(expected);
+    const audio = await synthesize("sample", stale, 1, "lordsbook", language);
+    const timed = await synthesizeWithTimings("sample", stale, 1, "high", "lordsbook", language);
+    expect([audio.provider, timed.provider]).toEqual(["edge", "edge"]);
+  });
+
   test("resolves a language-appropriate Edge voice so non-English text is not silent", () => {
     // A stale English narrator must not be used for Cyrillic text.
     expect(resolveEdgeVoiceForLanguage("en-US-ChristopherNeural", "ru")).toBe(
@@ -195,7 +215,7 @@ describe("TTS voice defaults", () => {
     process.env.TTS_PROVIDER = "lordsbook";
     process.env.LORDSBOOK_TTS_ENABLE = "true";
     expect(getPronunciationProvider("en-GB")).toBe("lordsbook");
-    expect(getPronunciationProvider("fr")).toBe("lordsbook");
+    expect(getPronunciationProvider("fr")).toBe("edge");
     expect(getPronunciationProvider("el")).toBe("edge");
     expect(getPronunciationProvider("he")).toBe("edge");
   });
@@ -390,7 +410,7 @@ describe("Lordsbook voice discovery", () => {
     global.fetch = originalFetch;
   });
 
-  test("returns every voice supplied by the gateway", async () => {
+  test("keeps English gateway narrators and uses locale-specific voices elsewhere", async () => {
     // The enable flag is authoritative even when the legacy provider value
     // still says Edge.
     process.env.TTS_PROVIDER = "edge";
@@ -400,6 +420,9 @@ describe("Lordsbook voice discovery", () => {
       "af_alloy",
       "am_adam",
       "bf_emma",
+      "am_santa",
+      "em_santa",
+      "ef_dora",
       "jm_kumo",
       "zf_xiaobei",
     ];
@@ -417,8 +440,9 @@ describe("Lordsbook voice discovery", () => {
     const voices = await getVoices();
 
     expect(getStatus().provider).toBe("lordsbook");
-    expect(voices.map((voice) => voice.voiceId)).toEqual(upstreamVoices);
-    expect(voices.every((voice) => voice.source === "api")).toBe(true);
+    expect(voices.filter(v => v.source === "api").map(v => v.voiceId)).toEqual(["af_alloy", "am_adam", "bf_emma"]);
+    expect(voices.some(v => /santa|dora/i.test(v.name))).toBe(false);
+    expect(voices.some(v => v.voiceId === "es-ES-ElviraNeural")).toBe(true);
     expect(global.fetch).toHaveBeenCalledWith(
       "https://translate-api.lordsbook.com/voices",
       expect.objectContaining({
@@ -463,6 +487,29 @@ describe("Lordsbook TTS breaker", () => {
     global.fetch = originalFetch;
   });
 
+  test("a voice switch frees the worker only after the last listener disconnects", async () => {
+    let started;
+    const running = new Promise(resolve => { started = resolve; });
+    global.fetch = jest.fn((_url, { signal }) => new Promise((_resolve, reject) => {
+      started(signal);
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    }));
+    const first = new AbortController();
+    const second = new AbortController();
+    const listen = client => synthesizeWithTimings(
+      "shared narrator clip", "bm_george", 1, "low", "lordsbook", "en", client.signal,
+    );
+    const results = Promise.allSettled([listen(first), listen(second)]);
+    const upstream = await running;
+    first.abort();
+    expect(upstream.aborted).toBe(false);
+    second.abort();
+    expect(upstream.aborted).toBe(true);
+    expect((await results).map(result => result.status)).toEqual(["rejected", "rejected"]);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(getStatus().provider).toBe("lordsbook");
+  });
+
   test("getVoices returns Kokoro voices while the breaker is healthy", async () => {
     global.fetch = jest.fn().mockResolvedValue({
       ok: true,
@@ -474,7 +521,7 @@ describe("Lordsbook TTS breaker", () => {
         success: true,
       }),
     });
-    const voices = await getVoices();
+    const voices = await getVoices("en");
     expect(voices.length).toBeGreaterThan(0);
     expect(voices.some((voice) => voice.source === "api")).toBe(true);
     expect(voices.some((voice) => voice.source === "edge")).toBe(false);
@@ -561,7 +608,7 @@ describe("Lordsbook TTS breaker", () => {
     });
     now.mockReturnValue(1_016_000);
 
-    const voices = await getVoices();
+    const voices = await getVoices("en");
     expect(voices.every((voice) => voice.source === "api")).toBe(true);
     expect(voices.map((voice) => voice.voiceId)).toEqual([
       "af_alloy",

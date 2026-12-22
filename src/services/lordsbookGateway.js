@@ -44,12 +44,13 @@ const request = async (
   let lastError;
 
   for (let attempt = 1; attempt <= retryAttempts; attempt += 1) {
+    options.signal?.throwIfAborted();
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await fetch(`${config.baseUrl}${path}`, {
         ...options,
-        signal: controller.signal,
+        signal: options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal,
       });
       if (response.ok) return response;
 
@@ -61,6 +62,7 @@ const request = async (
       error.retryable = response.status === 429 || response.status >= 500;
       throw error;
     } catch (error) {
+      options.signal?.throwIfAborted();
       if (error?.name === "AbortError") {
         lastError = new Error("Lordsbook request timed out");
         lastError.status = 504;
@@ -123,7 +125,7 @@ export const getLordsbookVoices = async () => {
   );
 };
 
-export const synthesizeLordsbookSpeech = async ({ text, voice, lang, speed }) => {
+export const synthesizeLordsbookSpeech = async ({ text, voice, lang, speed, signal }) => {
   const config = getConfig();
   const body = {
     text,
@@ -136,6 +138,7 @@ export const synthesizeLordsbookSpeech = async ({ text, voice, lang, speed }) =>
     {
       method: "POST",
       headers: buildHeaders("audio/wav", true),
+      signal,
       body: JSON.stringify(body),
     },
     config.ttsTimeoutMs,
