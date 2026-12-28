@@ -339,6 +339,12 @@ test('imports inline word-study definitions and cross-reference quotations from 
   });
 });
 
+test('accepts an explain-the-verse-and-application heading', () => {
+  const text = document().replace('Section2. Explanation', 'Section2. Explain the Verse and Application');
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.exegesis.explanationText).toContain('Solomon describes');
+});
+
 test('imports a verse heading with its quotation on the same line', () => {
   const text = document().replace('Ecclesiastes 6:10 (BSB)\nThe printed verse text in the document.',
     'Ecclesiastes 6:10 BSB The printed verse text in the document.');
