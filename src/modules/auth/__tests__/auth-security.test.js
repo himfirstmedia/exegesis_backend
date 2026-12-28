@@ -17,6 +17,7 @@ jest.mock("../../../config/db.js", () => ({
       update: jest.fn(),
     },
     verification: {
+      update: jest.fn(),
       findFirst: jest.fn(),
       findMany: jest.fn(),
       create: jest.fn(),
@@ -36,7 +37,7 @@ jest.mock("../../../services/objectStorage.js", () => ({
 }));
 
 const { prisma } = require("../../../config/db.js");
-const { register, setPassword, verifyCode, checkEmailAvailability, updateCurrentUser } = require("../service.js");
+const { register, setPassword, verifyAccount, verifyCode, checkEmailAvailability, updateCurrentUser } = require("../service.js");
 const {
   generatePasswordSetProof,
   verifyPasswordSetProof,
@@ -274,6 +275,17 @@ describe("verify-code issues a password-set proof", () => {
     });
     prisma.verification.findMany.mockResolvedValue([]);
     prisma.verification.updateMany.mockResolvedValue({ count: 0 });
+  });
+
+  test.each([
+    [null, [], false],
+    [{ userId: "user-1" }, [], true],
+    [null, [{ id: "old-study" }], true],
+  ])("returns setup completion for a verified account (%j, %j)", async (labSetupCompletion, exegesisSessions, expected) => {
+    prisma.systemUser.findFirst.mockResolvedValueOnce({ ...existingUser, labSetupCompletion, exegesisSessions });
+    const result = await verifyAccount({ email: existingUser.email, code: "123456" });
+    expect(result.data).toMatchObject({ id: existingUser.id, setupCompleted: expected });
+    expect(result.data).not.toHaveProperty("exegesisSessions");
   });
 
   test("returns a usable proof after a valid code", async () => {

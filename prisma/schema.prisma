@@ -102,7 +102,9 @@ model SubscriptionSeat {
 
 model LabSetupCompletion {
   userId         String     @id @map("user_id")
-  firstSessionId String     @map("first_session_id")
+  firstSessionId String?    @map("first_session_id")
+  path           String     @default("lab")
+  preferences    Json?
   completedOn    DateTime   @default(now()) @map("completed_on")
   user           SystemUser @relation(fields: [userId], references: [id], onDelete: Cascade)
 
@@ -565,6 +567,8 @@ model UserPlanProgress {
   userId            String      @map("user_id")
   planId            String      @map("plan_id")
   startDate         DateTime    @map("start_date")
+  readingDays       Int[]       @default([]) @map("reading_days")
+  readingsPerDay    Int         @default(1) @map("readings_per_day")
   completedDaysJson String?     @map("completed_days_json")
   lastCompletedDate DateTime?   @map("last_completed_date")
   streak            Int         @default(0)

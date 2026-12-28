@@ -13,7 +13,7 @@ jest.mock('../../../middlewares/gating.middleware.js', () => ({
 }));
 jest.mock('../controller.js', () =>
   Object.fromEntries([
-    'startSession', 'getCurrentSession', 'getSessionHistory', 'getSession', 'getCatalog', 'getLabSetupStatus',
+    'startSession', 'getCurrentSession', 'getSessionHistory', 'getSession', 'getCatalog', 'getLabSetupStatus', 'setupReading',
     'saveProgress', 'saveLookStage', 'saveListenStage', 'saveLearnStage',
     'saveAbideStage', 'saveApplyStage', 'completeSession', 'saveSessionLedger',
     'abandonSession', 'exportSessionPdf',

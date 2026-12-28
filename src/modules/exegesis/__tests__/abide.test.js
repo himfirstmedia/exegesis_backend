@@ -13,6 +13,7 @@ import {
 
 jest.mock('../../../config/db.js', () => {
   const prisma = {
+    systemUser: { findUnique: jest.fn() },
     labStudy: { findUnique: jest.fn() },
     labSetupCompletion: { findUnique: jest.fn(), upsert: jest.fn() },
     exegesisSession: {
@@ -82,6 +83,7 @@ const journalEntry = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  prisma.systemUser.findUnique.mockResolvedValue({ emailVerified: true, status: true, accountStatus: 'active' });
   prisma.exegesisSession.findFirst.mockResolvedValue(session);
   prisma.labSetupCompletion.findUnique.mockResolvedValue(null);
   prisma.labSetupCompletion.upsert.mockImplementation(async ({ create }) => create);

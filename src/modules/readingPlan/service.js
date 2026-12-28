@@ -9,6 +9,7 @@ import { translateText, translateMany } from "../../utils/translator.js";
 import { utcToday } from "../../utils/dates.js";
 import { assignmentChapters, assignmentContains, catalogPassages } from "../exegesis/catalog.js";
 import { labPlanConflict, publishedLabStudies } from "./labStudies.js";
+import { finishReadingSetup } from '../exegesis/readerSetup.js';
 
 const planTransaction = async action => {
   try {
@@ -256,8 +257,8 @@ export const getPlansByCategory = async (data) => {
 };
 
 export const startReadingPlan = async (data, userId) => {
+  if (data.setup !== undefined) return finishReadingSetup(userId, data, 'plan');
   const { planId, lang = 'en' } = data;
-  console.log("📝 startReadingPlan called:", { planId, userId });
 
   if (!planId) return { status: 400, message: "Plan ID is required" };
   if (!userId || typeof userId !== "string" || userId.length < 5) {
@@ -276,7 +277,6 @@ export const startReadingPlan = async (data, userId) => {
   const userProgress = await prisma.userPlanProgress.findUnique({
     where: { userId_planId: { userId, planId } },
   });
-  console.log("📝 Existing progress for user:", userProgress);
 
   if (userProgress) {
     let msg = `You already have progress in "${plan.title}". Loading...`;
@@ -353,16 +353,23 @@ export const getUserPlans = async (userId, lang = 'en') => {
     const completedDays = up.completedDaysJson
       ? JSON.parse(up.completedDaysJson)
       : [];
+    const completed = new Set(completedDays.map(Number));
+    const available = up.readingPlan.dailyAssignments.map(({ dayNumber }) => dayNumber)
+      .filter(day => day >= 1 && day <= up.readingPlan.totalDays).sort((a, b) => a - b);
     return {
       planId: up.readingPlan.planId,
       planName: up.readingPlan.title,
       description: up.readingPlan.description,
       totalDays: up.readingPlan.totalDays,
       startDate: up.startDate,
-      endDate: up.endDate,
-      completedDays: completedDays.length,
-      completedDayNumbers: completedDays,
-      availableDayNumbers: up.readingPlan.dailyAssignments.map(({ dayNumber }) => dayNumber),
+      readingDays: up.readingDays,
+      readingsPerDay: up.readingsPerDay,
+      endDate: up.completedDate,
+      lastCompletedDate: up.lastCompletedDate,
+      completedDays: completed.size,
+      completedDayNumbers: [...completed],
+      availableDayNumbers: available,
+      nextDay: available.find(day => !completed.has(day)) ?? null,
       isActive: up.readingPlan.isActive,
       isCompleted: up.isCompleted,
       streak: up.streak,
@@ -597,12 +604,12 @@ export const getAllDailyAssignments = async (data) => {
   };
 };
 
-export const markDayCompleted = async (data, userId) => {
+export const markDayCompleted = async (data, userId) => planTransaction(async db => {
   const { planId, dayNumber } = data;
-  if (!planId || !dayNumber)
+  if (typeof planId !== 'string' || !planId || !Number.isInteger(dayNumber) || dayNumber < 1)
     return { status: 400, message: "Plan ID and day number are required" };
 
-  const progress = await prisma.userPlanProgress.findUnique({
+  const progress = await db.userPlanProgress.findUnique({
     where: { userId_planId: { userId, planId } },
   });
   if (!progress)
@@ -612,10 +619,13 @@ export const markDayCompleted = async (data, userId) => {
     ? JSON.parse(progress.completedDaysJson)
     : [];
   if (completedDays.includes(dayNumber))
-    return { status: 400, message: "This day is already completed" };
+    return { status: 200, message: "This day is already completed", data: serializeBigInt(progress) };
 
+  const plan = await db.readingPlan.findUnique({ where: { planId } });
+  if (!plan?.isActive || dayNumber > plan.totalDays ||
+      !await db.dailyAssignment.findFirst({ where: { planId, dayNumber }, select: { id: true } }))
+    return { status: 400, message: "Invalid daily assignment" };
   completedDays.push(dayNumber);
-  const plan = await prisma.readingPlan.findUnique({ where: { planId } });
   const isCompleted = completedDays.length >= plan.totalDays;
 
   const today = new Date();
@@ -629,7 +639,7 @@ export const markDayCompleted = async (data, userId) => {
     newStreak = 1;
   }
 
-  const updatedProgress = await prisma.userPlanProgress.update({
+  const updatedProgress = await db.userPlanProgress.update({
     where: { id: progress.id },
     data: {
       completedDaysJson: JSON.stringify(completedDays),
@@ -646,7 +656,7 @@ export const markDayCompleted = async (data, userId) => {
     message: "Day marked as completed",
     data: serializeBigInt(updatedProgress),
   };
-};
+});
 
 export const submitQuizAnswer = async (data, userId) => {
   let { planId, dayNumber, questionId, userAnswer, lang = 'en' } = data;

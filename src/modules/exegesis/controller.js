@@ -1,6 +1,16 @@
 import * as exegesisService from './service.js';
 import { formatApiResponse } from '../../utils/helpers.js';
 import { listLabStudies } from './catalog.js';
+import { finishReadingSetup } from './readerSetup.js';
+
+export const setupReading = async (req, res, next) => {
+  try {
+    const result = await finishReadingSetup(req.user.id, req.body, 'read');
+    return res.status(result.status).json(formatApiResponse(result));
+  } catch (error) {
+    return next(error);
+  }
+};
 
 export const getCatalog = async (req, res, next) => {
   try {

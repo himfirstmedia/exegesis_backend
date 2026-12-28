@@ -478,7 +478,15 @@ export const verifyAccount = async (data) => {
     return { status: 400, message: "Email and code are required" };
   }
 
-  const user = await prisma.systemUser.findFirst({ where: { email: email.toLowerCase() } });
+  // Return the routing decision with the verified session. Older readers can
+  // have a study but no setup receipt; independent readers need no study.
+  const user = await prisma.systemUser.findFirst({
+    where: { email: email.toLowerCase() },
+    include: {
+      labSetupCompletion: { select: { userId: true } },
+      exegesisSessions: { select: { id: true }, take: 1 },
+    },
+  });
   if (!user) {
     return { status: 404, message: "User with the provided email does not exist" };
   }
@@ -516,6 +524,7 @@ export const verifyAccount = async (data) => {
     status: 200,
     message: "Email verified successfully",
     data: {
+      setupCompleted: Boolean(user.labSetupCompletion || user.exegesisSessions?.length),
       token,
       tokenType: "Bearer",
       id: user.id,

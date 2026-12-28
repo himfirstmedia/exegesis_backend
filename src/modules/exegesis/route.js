@@ -11,6 +11,7 @@ router.post('/current', exegesisController.getCurrentSession);
 router.post('/history', exegesisController.getSessionHistory);
 router.post('/catalog', exegesisController.getCatalog);
 router.post('/setup-status', exegesisController.getLabSetupStatus);
+router.post('/setup-reading', exegesisController.setupReading);
 
 // Session retrieval (resume)
 router.post('/:id', exegesisController.getSession);
