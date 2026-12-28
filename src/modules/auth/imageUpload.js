@@ -32,8 +32,10 @@ export const decodeImageUpload = (base64, fieldName) => {
     };
   }
 
-  const sizeInBytes = Math.floor((base64.length * 3) / 4);
-  if (sizeInBytes > MAX_IMAGE_BYTES) {
+  // FileReader produces a data URL on web. Native clients send the raw bytes
+  // encoded as base64. Validate the decoded signature for both formats.
+  base64 = base64.replace(/^data:image\/(?:jpeg|png|webp);base64,/i, "");
+  if (base64.length > Math.ceil(MAX_IMAGE_BYTES / 3) * 4) {
     return { error: { status: 400, message: "Image is too large (max 5MB)" } };
   }
 
@@ -44,6 +46,9 @@ export const decodeImageUpload = (base64, fieldName) => {
     return { error: { status: 400, message: "Invalid image data" } };
   }
 
+  if (buffer.length > MAX_IMAGE_BYTES) {
+    return { error: { status: 400, message: "Image is too large (max 5MB)" } };
+  }
   const extension = detectImageExt(buffer);
   if (!extension) {
     return {

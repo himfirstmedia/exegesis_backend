@@ -659,118 +659,37 @@ export const markDayCompleted = async (data, userId) => planTransaction(async db
 });
 
 export const submitQuizAnswer = async (data, userId) => {
-  let { planId, dayNumber, questionId, userAnswer, lang = 'en' } = data;
-  console.log("📥 submitQuizAnswer INPUT:", {
-    planId,
-    dayNumber,
-    questionId,
-    userAnswer,
-    userId,
-  });
-
-  // Parse planId - must be a string
-  if (planId !== undefined) planId = String(planId).trim();
-  if (!planId) {
-    console.log("❌ planId missing or empty");
-  }
-
-  // Parse dayNumber - convert string/number to number
-  let dayNum = null;
-  if (dayNumber !== undefined && dayNumber !== null) {
-    if (typeof dayNumber === "number") {
-      dayNum = dayNumber;
-    } else if (typeof dayNumber === "string") {
-      dayNum = parseInt(dayNumber.trim(), 10);
-    }
-  }
-  if (!dayNum || isNaN(dayNum)) {
-    console.log("❌ dayNum invalid:", dayNumber, "parsed:", dayNum);
-  }
-
-  // Parse questionId - convert to number
-  let qId = null;
-  if (questionId !== undefined && questionId !== null) {
-    if (typeof questionId === "number") {
-      qId = questionId;
-    } else if (typeof questionId === "string") {
-      qId = parseInt(questionId.trim(), 10);
-    }
-  }
-  if (!qId || isNaN(qId)) {
-    console.log("❌ questionId invalid:", questionId, "parsed:", qId);
-  }
-
-  // Parse userAnswer - could be 0 (which is valid)
-  let answerIdx = null;
-  if (userAnswer !== undefined && userAnswer !== null) {
-    if (typeof userAnswer === "number") {
-      answerIdx = userAnswer;
-    } else if (typeof userAnswer === "string") {
-      answerIdx = parseInt(userAnswer.trim(), 10);
-    }
-  }
-  if (answerIdx === null || answerIdx === undefined || isNaN(answerIdx)) {
-    console.log("❌ userAnswer invalid:", userAnswer, "parsed:", answerIdx);
-  }
-
-  // Validation
-  if (
-    !planId ||
-    !dayNum ||
-    isNaN(dayNum) ||
-    !qId ||
-    isNaN(qId) ||
-    answerIdx === null ||
-    isNaN(answerIdx)
-  ) {
-    console.log("❌ Validation failed:", { planId, dayNum, qId, answerIdx });
+  const { dayNumber, questionId, userAnswer, lang = 'en' } = data;
+  const planId = typeof data.planId === 'string' ? data.planId.trim() : '';
+  const digits = value => Number.isSafeInteger(value) && value >= 0 ||
+    (typeof value === 'string' && /^\d{1,19}$/.test(value));
+  if (!planId || !digits(dayNumber) || Number(dayNumber) < 1 || Number(dayNumber) > 2147483647 ||
+      !digits(questionId) || BigInt(questionId) < 1n || BigInt(questionId) > 9223372036854775807n ||
+      !digits(userAnswer)) {
     return {
       status: 400,
       message: "planId, dayNumber, questionId, and userAnswer are required",
     };
   }
 
-  // Use parsed values
-  console.log("✅ Using validated data:", {
-    planId,
-    dayNumber: dayNum,
-    questionId: qId,
-    userAnswer: answerIdx,
-  });
-
+  const dayNum = Number(dayNumber);
+  const qId = BigInt(questionId);
+  const answerIdx = Number(userAnswer);
   const question = await prisma.quizQuestion.findUnique({
-    where: { id: BigInt(qId) },
+    where: { id: qId, planId, dayNumber: dayNum },
   });
   if (!question) return { status: 404, message: "Quiz question not found" };
+  const options = JSON.parse(question.optionsJson);
+  if (!Array.isArray(options) || answerIdx >= options.length) {
+    return { status: 400, message: "Invalid quiz option" };
+  }
 
   const isCorrect = question.correctAnswer === answerIdx;
-  const existingAnswer = await prisma.userQuizAnswer.findUnique({
-    where: { userId_questionId: { userId, questionId: BigInt(qId) } },
+  const answer = await prisma.userQuizAnswer.upsert({
+    where: { userId_questionId: { userId, questionId: qId } },
+    update: { planId, dayNumber: dayNum, userAnswer: answerIdx, isCorrect, numberAttempt: { increment: 1 } },
+    create: { userId, planId, dayNumber: dayNum, questionId: qId, userAnswer: answerIdx, isCorrect, numberAttempt: 1 },
   });
-
-  let answer;
-  if (existingAnswer) {
-    answer = await prisma.userQuizAnswer.update({
-      where: { id: existingAnswer.id },
-      data: {
-        userAnswer: answerIdx,
-        isCorrect,
-        numberAttempt: (existingAnswer.numberAttempt || 0) + 1,
-      },
-    });
-  } else {
-    answer = await prisma.userQuizAnswer.create({
-      data: {
-        userId,
-        planId,
-        dayNumber: dayNum,
-        questionId: BigInt(qId),
-        userAnswer: answerIdx,
-        isCorrect,
-        numberAttempt: 1,
-      },
-    });
-  }
 
   let explanation = question.explanation;
   if (lang !== 'en' && explanation) {

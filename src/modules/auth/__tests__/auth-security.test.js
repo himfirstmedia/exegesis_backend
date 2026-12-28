@@ -279,7 +279,10 @@ describe("verify-code issues a password-set proof", () => {
 
   test.each([
     [null, [], false],
-    [{ userId: "user-1" }, [], true],
+    [{ firstSessionId: "study-1" }, [], true],
+    [{ firstSessionId: null }, [], false],
+    [{ firstSessionId: null, path: "read" }, [], true],
+    [{ firstSessionId: null, path: "plan" }, [], false],
     [null, [{ id: "old-study" }], true],
   ])("returns setup completion for a verified account (%j, %j)", async (labSetupCompletion, exegesisSessions, expected) => {
     prisma.systemUser.findFirst.mockResolvedValueOnce({ ...existingUser, labSetupCompletion, exegesisSessions });
@@ -296,6 +299,30 @@ describe("verify-code issues a password-set proof", () => {
 
     expect(result.status).toBe(200);
     expect(result.data?.passwordSetProof).toEqual(expect.any(String));
+  });
+
+  test("only the most recently issued code can be verified", async () => {
+    prisma.verification.findFirst.mockResolvedValueOnce({
+      id: 2n,
+      code: require("../../../utils/codes.js").hashCode("654321"),
+      expiresAt: new Date(Date.now() + 60_000),
+      status: false,
+    });
+    const result = await verifyAccount({
+      email: "reader@example.com",
+      code: "123456",
+    });
+
+    expect(prisma.verification.findFirst).toHaveBeenCalledWith({
+      where: {
+        emailAddress: existingUser.email,
+        verificationType: "Email Verification",
+        status: false,
+      },
+      orderBy: [{ createdOn: "desc" }, { id: "desc" }],
+    });
+    expect(result.status).toBe(400);
+    expect(result.message).toBe("Invalid verification code");
   });
 
   test("does not verify a different address if the account email changed during verification", async () => {

@@ -85,8 +85,9 @@ test.each(Object.keys(emailTemplates))('%s sends the remote logo without an atta
   mockSendMail.mockClear();
   expect(templateArguments[name]).toBeDefined();
   const template = await emailTemplates[name](...templateArguments[name]);
-  await sendEmail('reader@example.com', template.subject, template.html);
+  await sendEmail('reader@example.com', template.subject, template.html, template.text);
   const options = mockSendMail.mock.calls[0][0];
+  expect(options.text).toBe(template.text);
   expect(options.html).toContain(`src="${EMAIL_LOGO_URL}"`);
   expect(options.html).not.toContain('cid:');
   expect(options.html).not.toContain('/assets/logo.png');

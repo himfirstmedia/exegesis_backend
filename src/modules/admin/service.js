@@ -476,6 +476,7 @@ export const createUser = async (data, adminId) => {
     await prisma.message.create({
       data: {
         message: emailTemplate.html,
+        textMessage: emailTemplate.text,
         recipient: user.email,
         subject: emailTemplate.subject,
         status: "PENDING",

@@ -112,6 +112,20 @@ test('Lab setup status uses the authenticated account’s first stored session',
   expect((await getLabSetupStatus('user-2', 'user-2')).data.firstSessionId).toBeNull();
 });
 
+test.each(['read', 'plan'])('upgrades a %s preference to the reader’s first Lab session', async path => {
+  prisma.labSetupCompletion.findUnique.mockResolvedValue({ path, firstSessionId: null });
+  prisma.exegesisSession.create.mockResolvedValue(session);
+  expect((await getLabSetupStatus('user-1')).data).toMatchObject({ readingPath: path, firstSessionId: null });
+  const result = await startSession('user-1', {
+    bookName: 'John', chapter: 3, verseStart: 16, verseEnd: 16, createNew: true, completeLabSetup: true,
+    expectedUserId: 'user-1', setup: { translation: 'Berean', days: [1], reminder: null, dailyVerse: null, encouragement: null },
+  });
+  expect(result.status).toBe(200);
+  expect(prisma.labSetupCompletion.upsert).toHaveBeenCalledWith(expect.objectContaining({
+    update: expect.objectContaining({ path: 'lab', firstSessionId: 'session-1' }),
+  }));
+});
+
 test('starting onboarding stores an account receipt atomically and preserves it independently of the session', async () => {
   const request = { bookName: 'John', chapter: 3, verseStart: 16, verseEnd: 16, createNew: true, completeLabSetup: true };
   prisma.exegesisSession.create.mockResolvedValue(session);

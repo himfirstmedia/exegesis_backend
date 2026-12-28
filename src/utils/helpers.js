@@ -106,8 +106,9 @@ export const extractToken = (authHeader) => {
 
 export const generateSixDigitCode = () => {
   // crypto.randomInt (not Math.random) so verification codes cannot be
-  // predicted from observed outputs.
-  return crypto.randomInt(100000, 1000000).toString();
+  // predicted from observed outputs. Pad so codes beginning with zero stay
+  // six digits end-to-end (clients submit and store them as strings).
+  return crypto.randomInt(0, 1_000_000).toString().padStart(6, "0");
 };
 
 export const generatePlanId = () => {

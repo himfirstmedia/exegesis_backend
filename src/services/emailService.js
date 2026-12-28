@@ -5,13 +5,14 @@ const MAX_RETRIES = 3;
 const BATCH_SIZE = 5;
 const STALE_SEND_MS = 10 * 60 * 1000;
 
-export const sendEmail = async (to, subject, htmlContent) => {
+export const sendEmail = async (to, subject, htmlContent, textContent) => {
   const transporter = getTransporter();
 
   const mailOptions = buildMailOptions({
     to,
     subject,
     html: htmlContent,
+    text: textContent,
   });
 
   return transporter.sendMail(mailOptions);
@@ -76,7 +77,7 @@ export const processPendingMessages = async () => {
     }));
 
     try {
-      await sendEmail(msg.recipient, msg.subject || "Exegesis Project Notification", msg.message);
+      await sendEmail(msg.recipient, msg.subject || "Exegesis Project Notification", msg.message, msg.textMessage);
     } catch (error) {
       failed += 1;
       const failCount = msg.failCount + 1;

@@ -13,7 +13,12 @@ import {
   generateSixDigitCode,
   serializeBigInt,
 } from "../../utils/helpers.js";
-import { hashCode, codeMatches } from "../../utils/codes.js";
+import {
+  hashCode,
+  codeMatches,
+  EMAIL_VERIFICATION_TTL_MS,
+  PASSWORD_RESET_TTL_MS,
+} from "../../utils/codes.js";
 import { validatePassword, PASSWORD_REQUIREMENTS_MESSAGE } from "../../utils/passwordPolicy.js";
 import { emailTemplates } from "../../utils/emailTemplates.js";
 import { OAuth2Client } from "google-auth-library";
@@ -391,7 +396,7 @@ export const register = async (data) => {
 
   const hashedPassword = await bcrypt.hash(password, 10);
   const code = generateSixDigitCode();
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
 
   const user = await prisma.systemUser.create({
     data: {
@@ -452,6 +457,7 @@ export const register = async (data) => {
   await prisma.message.create({
     data: {
       message: verificationEmail.html,
+      textMessage: verificationEmail.text,
       recipient: user.email,
       subject: verificationEmail.subject,
       status: "PENDING",
@@ -483,7 +489,7 @@ export const verifyAccount = async (data) => {
   const user = await prisma.systemUser.findFirst({
     where: { email: email.toLowerCase() },
     include: {
-      labSetupCompletion: { select: { userId: true } },
+      labSetupCompletion: { select: { firstSessionId: true, path: true } },
       exegesisSessions: { select: { id: true }, take: 1 },
     },
   });
@@ -496,8 +502,10 @@ export const verifyAccount = async (data) => {
       emailAddress: user.email,
       verificationType: "Email Verification",
       status: false,
-      OR: [{ code: hashCode(code) }, { code }],
     },
+    // Re-sending creates a newer row: only the latest code stays usable, while
+    // older rows still count toward the resend cap.
+    orderBy: [{ createdOn: "desc" }, { id: "desc" }],
   });
 
   if (!verification || !codeMatches(code, verification.code)) {
@@ -524,7 +532,9 @@ export const verifyAccount = async (data) => {
     status: 200,
     message: "Email verified successfully",
     data: {
-      setupCompleted: Boolean(user.labSetupCompletion || user.exegesisSessions?.length),
+      setupCompleted: user.labSetupCompletion
+        ? user.labSetupCompletion.path === "read" || Boolean(user.labSetupCompletion.firstSessionId)
+        : Boolean(user.exegesisSessions?.length),
       token,
       tokenType: "Bearer",
       id: user.id,
@@ -559,8 +569,8 @@ export const verifyCode = async (data) => {
       emailAddress: user.email,
       verificationType: "Email Verification",
       status: false,
-      OR: [{ code: hashCode(code) }, { code }],
     },
+    orderBy: [{ createdOn: "desc" }, { id: "desc" }],
   });
 
   if (!verification || !codeMatches(code, verification.code)) {
@@ -641,13 +651,14 @@ export const login = async (data, deviceInfo = null) => {
 
     if (existingCodes.length <= 2) {
       const code = generateSixDigitCode();
-      const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+      const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
 
       const verificationEmail = await emailTemplates.verification(code, user.firstName, data.lang);
 
       await prisma.message.create({
         data: {
           message: verificationEmail.html,
+          textMessage: verificationEmail.text,
           recipient: user.email,
           subject: verificationEmail.subject,
           status: "PENDING",
@@ -1027,13 +1038,14 @@ export const resendVerification = async (data) => {
   }
 
   const code = generateSixDigitCode();
-  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + EMAIL_VERIFICATION_TTL_MS);
 
   const verificationEmail = await emailTemplates.verification(code, user.firstName, data.lang);
 
   await prisma.message.create({
     data: {
       message: verificationEmail.html,
+      textMessage: verificationEmail.text,
       recipient: user.email,
       subject: verificationEmail.subject,
       status: "PENDING",
@@ -1128,13 +1140,14 @@ export const forgotPassword = async (data) => {
   }
 
   const code = generateSixDigitCode();
-  const expiresAt = new Date(Date.now() + 60 * 60 * 1000);
+  const expiresAt = new Date(Date.now() + PASSWORD_RESET_TTL_MS);
 
   const resetEmail = await emailTemplates.passwordReset(code, user.firstName, data.lang);
 
   await prisma.message.create({
     data: {
       message: resetEmail.html,
+      textMessage: resetEmail.text,
       recipient: user.email,
       subject: resetEmail.subject,
       status: "PENDING",
@@ -1178,8 +1191,8 @@ export const resetPassword = async (data) => {
       emailAddress: user.email,
       verificationType: "Password Reset",
       status: false,
-      OR: [{ code: hashCode(code) }, { code }],
     },
+    orderBy: [{ createdOn: "desc" }, { id: "desc" }],
   });
 
   if (!verification || !codeMatches(code, verification.code)) {

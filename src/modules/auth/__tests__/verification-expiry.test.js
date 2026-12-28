@@ -6,7 +6,7 @@ jest.mock("stripe", () => ({
 jest.mock("../../../config/db.js", () => ({
   prisma: {
     systemUser: { findFirst: jest.fn(), update: jest.fn() },
-    verification: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn() },
+    verification: { findMany: jest.fn(), findFirst: jest.fn(), create: jest.fn(), updateMany: jest.fn() },
     message: { create: jest.fn() },
     role: { findFirst: jest.fn() },
     activity: { create: jest.fn() },
@@ -42,12 +42,18 @@ beforeEach(() => {
 });
 
 describe("expired verification codes do not block new emails", () => {
-  test("resend-verification only counts unexpired codes", async () => {
+  test("resend-verification only counts unexpired codes and sends a 24-hour HTML and text code", async () => {
     const result = await resendVerification({ email: user.email });
     const { where } = prisma.verification.findMany.mock.calls[0][0];
     expect(where.expiresAt).toEqual({ gt: expect.any(Date) });
     expect(result.status).toBe(200);
     expect(prisma.message.create).toHaveBeenCalledTimes(1);
+    const mail = prisma.message.create.mock.calls[0][0].data;
+    expect(mail.message).toContain("This code expires in 24 hours.");
+    expect(mail.textMessage).toContain("Your verification code is:");
+    const created = prisma.verification.create.mock.calls[0][0].data;
+    expect(created.expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(24 * 60 * 60 * 1000);
+    expect(created.expiresAt.getTime() - Date.now()).toBeGreaterThan(23 * 60 * 60 * 1000);
   });
 
   test("forgot-password only counts unexpired reset codes", async () => {

@@ -6,7 +6,7 @@ import { readUiPackObject } from "../services/objectStorage.js";
 import { emailTemplates } from "./emailTemplates.js";
 import { emailCopy, emailSource, emailPackKeys } from "./email-pack-data.js";
 
-const ENGLISH_SUBJECT = "Exegesis Project - Verify Your Email";
+const ENGLISH_SUBJECT = "Your Exegesis Project verification code";
 
 const makePack = (language, translate = (text) => `[${language}] ${text}`) => ({
   schemaVersion: 1,
@@ -21,31 +21,44 @@ describe("emailTemplates localization", () => {
     readUiPackObject.mockResolvedValue(null);
   });
 
-  test("renders English copy when no language is given", async () => {
-    const { subject, html } = await emailTemplates.verification("483920", "Jane");
+  test("renders clear English HTML and plain-text copy when no language is given", async () => {
+    const { subject, html, text } = await emailTemplates.verification("048392", "Jane");
     expect(subject).toBe(ENGLISH_SUBJECT);
-    expect(html).toContain("Thank you for joining Exegesis");
+    expect(html).toContain("Verify your email address");
     expect(html).toContain("Hello Jane,");
-    expect(html).toContain("483920");
+    expect(html).toContain("Your verification code is:");
+    expect(html).toContain(">048392<");
+    expect(html).toContain("Enter this code on the website or in the app to complete your registration.");
+    expect(html).toContain("This code expires in 24 hours. If you did not request this code, you can ignore this email.");
+    expect(html).toContain("user-select: all");
+    expect(html).not.toContain("onclick=");
+    expect(html).not.toContain("<script");
     expect(html).toContain('lang="en"');
     expect(html).toContain(`© ${new Date().getFullYear()} Exegesis Bible App`);
+    expect(text).toContain("Verify your email address");
+    expect(text).toContain("Your verification code is:\n\n048392");
+    expect(text).toContain("This code expires in 24 hours.");
+    expect(text).not.toMatch(/<[^>]+>/);
     expect(readUiPackObject).not.toHaveBeenCalled();
   });
 
   test("renders localized copy from the published pack", async () => {
     readUiPackObject.mockResolvedValue(makePack("fr"));
-    const { subject, html } = await emailTemplates.verification("123456", "Jane", "fr");
-    expect(subject).toBe("[fr] Exegesis Project - Verify Your Email");
-    expect(html).toContain("[fr] Thank you for joining Exegesis");
+    const { subject, html, text } = await emailTemplates.verification("123456", "Jane", "fr");
+    expect(subject).toBe("[fr] Your Exegesis Project verification code");
+    expect(html).toContain("[fr] Your verification code is:");
     expect(html).toContain("[fr] Hello Jane,");
+    expect(html).toContain("[fr] This code expires in 24 hours.");
     expect(html).toContain('lang="fr"');
+    expect(text).toContain("[fr] Enter this code on the website or in the app to complete your registration.");
+    expect(text).toContain("[fr] This code expires in 24 hours.");
     expect(readUiPackObject).toHaveBeenCalledWith(emailPackKeys("fr").final);
   });
 
   test("regional and unsupported tags resolve before loading", async () => {
     readUiPackObject.mockResolvedValue(makePack("de"));
     const regional = await emailTemplates.verification("1", "A", "de-DE");
-    expect(regional.subject).toBe("[de] Exegesis Project - Verify Your Email");
+    expect(regional.subject).toBe("[de] Your Exegesis Project verification code");
     expect(readUiPackObject).toHaveBeenCalledWith(emailPackKeys("de").final);
 
     const unsupported = await emailTemplates.verification("1", "A", "zz");
@@ -84,6 +97,30 @@ describe("emailTemplates localization", () => {
     const { html } = await emailTemplates.verification("1", "<script>alert(1)</script>");
     expect(html).toContain("&lt;script&gt;alert(1)&lt;/script&gt;");
     expect(html).not.toContain("<script>alert(1)</script>");
+  });
+
+  test("every template returns a plain-text alternative", async () => {
+    const templates = {
+      verification: ["123456", "Jane"],
+      welcome: ["Jane"],
+      passwordReset: ["123456", "Jane"],
+      accountCreated: [{ firstName: "Jo", username: "johndoe", password: "Xy9!kP2m" }],
+      newSupportTicket: [{
+        ticket: { ticketCode: "T-100", subject: "Help", category: "Account", priority: "high", messages: [{ body: "Help me" }] },
+        reporter: { firstName: "Ann", email: "ann@example.com" }, adminUrl: "https://app.example.com/admin",
+      }],
+      renewalFailed: [{ deadline: new Date(Date.now() + 86_400_000), sandbox: true }],
+      planInvitation: [{
+        ownerName: "Ann", planName: "Family", inviteUrl: "https://app.example.com/invite/1",
+        expiresAt: new Date(Date.now() + 86_400_000),
+      }],
+    };
+    for (const [name, args] of Object.entries(templates)) {
+      const { text } = await emailTemplates[name](...args);
+      expect(text).toEqual(expect.any(String));
+      expect(text.trim().length).toBeGreaterThan(20);
+      expect(text).not.toMatch(/<[^>]+>/);
+    }
   });
 
   test("accountCreated renders credential rows with an English role fallback", async () => {

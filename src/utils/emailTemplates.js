@@ -1,4 +1,5 @@
 import { emailCopy, emailSource, emailPackKeys, completeEmailPack, resolveEmailLanguage } from "./email-pack-data.js";
+import { EMAIL_VERIFICATION_TTL_MINUTES } from "./codes.js";
 import { readUiPackObject } from "../services/objectStorage.js";
 
 const CURRENT_YEAR = new Date().getFullYear();
@@ -76,11 +77,18 @@ const layout = (t, lang, title, preview, content) => `<!DOCTYPE html>
 </body>
 </html>`;
 
-const codeBlock = (code, hint) => `
-<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 16px 0;">
-  <tr><td align="center" bgcolor="#f3f5f7" style="padding: 14px; border: 1px solid #e2e8f0; border-radius: 6px; color: #1e3a5f; font-family: 'Courier New', monospace; font-size: 26px; line-height: 1.3; font-weight: 700; letter-spacing: 4px;"><span dir="ltr" style="user-select: all; -webkit-user-select: all;">${escapeHtml(code)}</span></td></tr>
-</table>
-<p style="margin: -8px 0 12px; text-align: center; font-size: 12px; color: #596579;">${hint}</p>`;
+// Keep the code as one selectable run of digits. Mail clients such as Gmail
+// may add their own "Copy code" shortcut when the message is clear; we do not
+// rely on inline scripts, which email clients strip or block.
+const codeBlock = (code, hint = "") => `
+<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 8px 0 16px; border: 1px solid #dbe3ec; border-radius: 8px; background-color: #f3f5f7;">
+  <tr>
+    <td align="center" bgcolor="#f3f5f7" style="padding: 18px 12px; color: #1e3a5f; font-family: 'Courier New', Courier, monospace; font-size: 32px; line-height: 1.2; font-weight: 700; letter-spacing: 6px;">
+      <span dir="ltr" style="display: inline-block; user-select: all; -webkit-user-select: all; -ms-user-select: all; mso-line-height-rule: exactly;">${escapeHtml(code)}</span>
+    </td>
+  </tr>
+</table>${hint ? `
+<p style="margin: 0 0 12px; text-align: center; font-size: 12px; color: #596579;">${hint}</p>` : ""}`;
 
 const details = (rows) => `<table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="margin: 12px 0; font-size: 14px; line-height: 1.5;">
 ${rows.map(([label, value]) => `<tr>
@@ -88,6 +96,17 @@ ${rows.map(([label, value]) => `<tr>
   <td valign="top" style="padding: 5px 0; color: #1e3a5f; word-break: break-word;">${escapeHtml(value)}</td>
 </tr>`).join("\n")}
 </table>`;
+
+// Plain-text counterparts are built from the same translated copy so
+// text-only clients get a clean multipart/alternative message.
+const textBlocks = (...blocks) => blocks.filter(Boolean).join("\n\n");
+const textLink = (label, url) => `${label}: ${url}`;
+const textDetails = (rows) => rows.map(([label, value]) => `${label}: ${value}`).join("\n");
+const withTextFooter = (t, body) => textBlocks(
+  body,
+  `${t(shared.needHelp)} ${SUPPORT_EMAIL}\n${t(shared.unsubscribe)}: ${UNSUBSCRIBE_URL}`,
+  fillText(t(shared.footer), { year: CURRENT_YEAR, company: t(COMPANY_ADDRESS) }),
+);
 
 // ── Localized copy resolution ─────────────────────────────────────────────
 // Published packs are read once per language and cached briefly. Any failure
@@ -143,57 +162,95 @@ export const emailTemplates = {
   verification: async (code, firstName, language) => {
     const { lang, t, te } = await emailTranslator(language);
     const copy = emailCopy.verification;
+    const name = firstName || "there";
+    const hours = EMAIL_VERIFICATION_TTL_MINUTES / 60;
     return {
       subject: t(copy.subject),
       html: layout(t, lang, te(copy.title), te(copy.preview),
-        paragraph(fillHtml(te(copy.greeting), { firstName: firstName || "there" })) +
+        paragraph(fillHtml(te(copy.greeting), { firstName: name })) +
+        `<p style="margin: 18px 0 0; color: #1e3a5f; font-size: 15px; font-weight: 600; line-height: 1.5;">${te(copy.codeLabel)}</p>` +
+        codeBlock(code) +
         paragraph(te(copy.body)) +
-        codeBlock(code, te(copy.codeHint)) +
-        note(te(copy.note))),
+        note(fillHtml(te(copy.note), { hours }))),
+      text: withTextFooter(t, textBlocks(
+        t(copy.title),
+        fillText(t(copy.greeting), { firstName: name }),
+        t(copy.codeLabel),
+        code,
+        t(copy.body),
+        fillText(t(copy.note), { hours }),
+      )),
     };
   },
 
   welcome: async (firstName, language) => {
     const { lang, t, te } = await emailTranslator(language);
     const copy = emailCopy.welcome;
+    const name = firstName || "there";
     return {
       subject: t(copy.subject),
       html: layout(t, lang, te(copy.title), te(copy.preview),
-        paragraph(fillHtml(te(copy.greeting), { firstName: firstName || "there" })) +
+        paragraph(fillHtml(te(copy.greeting), { firstName: name })) +
         paragraph(te(copy.body)) +
         paragraph(te(copy.explore)) +
         button(t(copy.button), FRONTEND_APP_URL) +
         note(te(copy.note))),
+      text: withTextFooter(t, textBlocks(
+        t(copy.title),
+        fillText(t(copy.greeting), { firstName: name }),
+        t(copy.body),
+        t(copy.explore),
+        textLink(t(copy.button), FRONTEND_APP_URL),
+        t(copy.note),
+      )),
     };
   },
 
   passwordReset: async (code, firstName, language) => {
     const { lang, t, te } = await emailTranslator(language);
     const copy = emailCopy.passwordReset;
+    const name = firstName || "there";
     return {
       subject: t(copy.subject),
       html: layout(t, lang, te(copy.title), te(copy.preview),
-        paragraph(fillHtml(te(copy.greeting), { firstName: firstName || "there" })) +
+        paragraph(fillHtml(te(copy.greeting), { firstName: name })) +
         paragraph(te(copy.body)) +
         codeBlock(code, te(copy.codeHint)) +
         note(te(copy.note))),
+      text: withTextFooter(t, textBlocks(
+        t(copy.title),
+        fillText(t(copy.greeting), { firstName: name }),
+        t(copy.body),
+        code,
+        t(copy.codeHint),
+        t(copy.note),
+      )),
     };
   },
 
   accountCreated: async ({ firstName, username, password, role }, language) => {
     const { lang, t, te } = await emailTranslator(language);
     const copy = emailCopy.accountCreated;
+    const name = firstName || "there";
+    const rows = [
+      [t(copy.username), username],
+      [t(copy.temporaryPassword), password],
+      [t(copy.role), role || t(copy.member)],
+    ];
     return {
       subject: t(copy.subject),
       html: layout(t, lang, te(copy.title), te(copy.preview),
-        paragraph(fillHtml(te(copy.greeting), { firstName: firstName || "there" })) +
+        paragraph(fillHtml(te(copy.greeting), { firstName: name })) +
         paragraph(te(copy.body)) +
-        details([
-          [t(copy.username), username],
-          [t(copy.temporaryPassword), password],
-          [t(copy.role), role || t(copy.member)],
-        ]) +
+        details(rows) +
         button(t(copy.button), `${FRONTEND_APP_URL}/login`)),
+      text: withTextFooter(t, textBlocks(
+        t(copy.title),
+        fillText(t(copy.greeting), { firstName: name }),
+        t(copy.body),
+        textDetails(rows),
+        textLink(t(copy.button), `${FRONTEND_APP_URL}/login`),
+      )),
     };
   },
 
@@ -202,19 +259,28 @@ export const emailTemplates = {
     const copy = emailCopy.newSupportTicket;
     const reporterName = [reporter?.firstName, reporter?.lastName].filter(Boolean).join(" ") ||
       reporter?.username || t(copy.aReader);
+    const rows = [
+      [t(copy.ticket), ticket.ticketCode],
+      [t(copy.category), ticket.category],
+      [t(copy.priority), ticket.priority],
+      [t(copy.from), `${reporterName} (${reporter?.email || t(copy.noEmail)})`],
+      [t(copy.device), ticket.deviceInfo || t(copy.unknown)],
+    ];
+    const messageBody = ticket.messages?.[0]?.body || "";
     return {
       subject: fillText(t(copy.subject), { subject: ticket.subject }),
       html: layout(t, lang, te(copy.title), fillHtml(te(copy.preview), { reporter: reporterName }),
         paragraph(fillHtml(te(copy.body), { reporter: reporterName })) +
-        details([
-          [t(copy.ticket), ticket.ticketCode],
-          [t(copy.category), ticket.category],
-          [t(copy.priority), ticket.priority],
-          [t(copy.from), `${reporterName} (${reporter?.email || t(copy.noEmail)})`],
-          [t(copy.device), ticket.deviceInfo || t(copy.unknown)],
-        ]) +
-        `<p style="margin: 12px 0; padding: 12px; background-color: #f3f5f7; border-left: 3px solid #1e3a5f; white-space: pre-wrap; overflow-wrap: anywhere;">${escapeHtml(ticket.messages?.[0]?.body || "")}</p>` +
+        details(rows) +
+        `<p style="margin: 12px 0; padding: 12px; background-color: #f3f5f7; border-left: 3px solid #1e3a5f; white-space: pre-wrap; overflow-wrap: anywhere;">${escapeHtml(messageBody)}</p>` +
         button(t(copy.button), adminUrl)),
+      text: withTextFooter(t, textBlocks(
+        t(copy.title),
+        fillText(t(copy.body), { reporter: reporterName }),
+        textDetails(rows),
+        messageBody,
+        textLink(t(copy.button), adminUrl),
+      )),
     };
   },
 
@@ -227,12 +293,22 @@ export const emailTemplates = {
       ? `Plan access continues until ${deadline.toUTCString()} unless the subscription ends sooner.`
       : "Plan access is paused until payment is confirmed.";
     const url = `${FRONTEND_APP_URL}/plans`;
+    const intro = sandbox ? "This is a test subscription. No real payment was taken." : "We couldn’t collect your renewal payment.";
+    const action = "Open Manage billing to review the invoice and update your payment method.";
+    const t = text => text;
     return {
       subject,
-      html: layout(text => text, "en", subject, access,
-        paragraph(sandbox ? "This is a test subscription. No real payment was taken." : "We couldn’t collect your renewal payment.") +
-        paragraph(access) + paragraph("Open Manage billing to review the invoice and update your payment method.") +
+      html: layout(t, "en", subject, access,
+        paragraph(intro) +
+        paragraph(access) + paragraph(action) +
         button("Review your plan", url)),
+      text: withTextFooter(t, textBlocks(
+        subject,
+        intro,
+        access,
+        action,
+        textLink("Review your plan", url),
+      )),
     };
   },
 
@@ -249,6 +325,9 @@ export const emailTemplates = {
     };
     const t = text => text;
     const te = escapeHtml;
+    const expiry = `This invitation expires on ${new Intl.DateTimeFormat("en", {
+      dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
+    }).format(expiresAt)} UTC.`;
     return {
       subject: fillText(copy.subject, { ownerName, planName }),
       html: layout(t, "en", fillHtml(te(copy.title), { planName }),
@@ -257,9 +336,15 @@ export const emailTemplates = {
         paragraph(fillHtml(te(copy.body), { ownerName, planName })) +
         button(copy.button, inviteUrl) +
         paragraph(te(copy.gettingStarted)) +
-        note(te(`${copy.note} This invitation expires on ${new Intl.DateTimeFormat("en", {
-          dateStyle: "medium", timeStyle: "short", timeZone: "UTC",
-        }).format(expiresAt)} UTC.`))),
+        note(te(`${copy.note} ${expiry}`))),
+      text: withTextFooter(t, textBlocks(
+        fillText(copy.title, { planName }),
+        copy.greeting,
+        fillText(copy.body, { ownerName, planName }),
+        textLink(copy.button, inviteUrl),
+        copy.gettingStarted,
+        `${copy.note} ${expiry}`,
+      )),
     };
   },
 };

@@ -26,13 +26,13 @@ const shared = {
 export const emailCopy = {
   shared,
   verification: {
-    subject: "Exegesis Project - Verify Your Email",
-    title: "Verify your email",
-    preview: "Confirm your email address to finish setting up your account.",
+    subject: "Your Exegesis Project verification code",
+    title: "Verify your email address",
+    preview: "Confirm your email address with the verification code below.",
     greeting: "Hello {{firstName}},",
-    body: "Thank you for joining Exegesis. Enter this code to verify your email address:",
-    codeHint: "Select the code to copy, then paste it into the app.",
-    note: "This code expires in 24 hours. If you didn’t create an account, you can ignore this email.",
+    codeLabel: "Your verification code is:",
+    body: "Enter this code on the website or in the app to complete your registration.",
+    note: "This code expires in {{hours}} hours. If you did not request this code, you can ignore this email.",
   },
   welcome: {
     subject: "Welcome to Exegesis - Your Spiritual Journey Begins",
@@ -51,7 +51,7 @@ export const emailCopy = {
     greeting: "Hello {{firstName}},",
     body: "We received a request to reset your password. Enter this code to continue:",
     codeHint: "Select the code to copy, then paste it into the app.",
-    note: "This code expires in 24 hours. If you didn’t request a reset, ignore this email. Your password will remain unchanged.",
+    note: "This code expires in 1 hour. If you didn’t request a reset, ignore this email. Your password will remain unchanged.",
   },
   accountCreated: {
     subject: "Exegesis Project - Your Account Has Been Created",

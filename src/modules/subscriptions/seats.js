@@ -145,6 +145,7 @@ export async function notifyPlanInvitation({ email, inviteId, owner, invitedUser
     await prisma.message.create({
       data: {
         message: template.html,
+        textMessage: template.text,
         recipient: email,
         subject: template.subject,
         status: 'PENDING',

@@ -487,6 +487,7 @@ model VerseTheme {
 model Message {
   id            BigInt      @id @default(autoincrement())
   message       String
+  textMessage   String?     @map("text_message")
   recipient     String
   subject       String?
   attachment    String?

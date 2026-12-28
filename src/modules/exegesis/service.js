@@ -164,8 +164,7 @@ export const startSession = async (userId, body) => {
     if (completeLabSetup) {
       if (!await verifiedReader(db, userId)) return { status: 403, message: 'Verify your account first' };
       const completion = await db.labSetupCompletion.findUnique({ where: { userId }, select: { firstSessionId: true } });
-      if (completion) {
-        if (!completion.firstSessionId) return { status: 409, message: 'Reading setup is already complete' };
+      if (completion?.firstSessionId) {
         // A retry after a lost response should reopen the same first study.
         const existing = await db.exegesisSession.findFirst({
           where: {
@@ -241,10 +240,12 @@ export const startSession = async (userId, body) => {
   }
 };
 
-const rememberLabSetup = (db, userId, session, preferences) => db.labSetupCompletion.upsert({
+const rememberLabSetup = (db, userId, session, preferences = null, legacyLookup = false) => db.labSetupCompletion.upsert({
   where: { userId },
   create: { userId, firstSessionId: session.id, completedOn: session.createdOn, ...(preferences && { preferences }) },
-  update: {},
+  // Only an explicit setup transaction can upgrade a reading preference.
+  // A legacy status lookup racing this transaction must not replace its ID.
+  update: legacyLookup ? {} : { path: 'lab', firstSessionId: session.id, completedOn: session.createdOn, ...(preferences && { preferences }) },
   select: { firstSessionId: true, path: true },
 });
 
@@ -260,7 +261,7 @@ export const getLabSetupStatus = async (userId, expectedUserId) => {
       orderBy: [{ createdOn: 'asc' }, { id: 'asc' }],
       select: { id: true, createdOn: true },
     });
-    if (firstSession) completion = await rememberLabSetup(prisma, userId, firstSession);
+    if (firstSession) completion = await rememberLabSetup(prisma, userId, firstSession, null, true);
   }
   const readingPath = completion?.path === 'read' || completion?.path === 'plan' ? completion.path : null;
   return { status: 200, message: 'Lab setup status', data: {

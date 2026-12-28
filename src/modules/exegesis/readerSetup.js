@@ -49,8 +49,9 @@ export async function finishReadingSetup(userId, body, path) {
     return await prisma.$transaction(async db => {
       if (!await verifiedReader(db, userId)) return { status: 403, message: 'Verify your account first' };
       const previous = await db.labSetupCompletion.findUnique({ where: { userId } });
-      if (previous && (previous.path !== path || Object.keys(preferences).some(key =>
-        JSON.stringify(previous.preferences?.[key]) !== JSON.stringify(preferences[key])))) return conflict();
+      if (previous?.firstSessionId || previous?.path === 'lab') return conflict();
+      const changed = previous && (previous.path !== path || Object.keys(preferences).some(key =>
+        JSON.stringify(previous.preferences?.[key]) !== JSON.stringify(preferences[key])));
       let assignment;
       if (path === 'plan') {
         const { planId } = body;
@@ -79,12 +80,13 @@ export async function finishReadingSetup(userId, body, path) {
         const startDate = progress?.startDate ?? new Date(body.startDate);
         assignment = { planId, title: plan.title, totalDays: plan.totalDays, completed: completed.length,
           day: day.dayNumber, chapters, startDate: startDate.toISOString() };
-        if (!previous) await db.userPlanProgress.upsert({
+        if (!previous || changed || !progress) await db.userPlanProgress.upsert({
           where, update: { readingDays: preferences.days, readingsPerDay: preferences.readingsPerDay },
           create: { userId, planId, startDate, readingDays: preferences.days, readingsPerDay: preferences.readingsPerDay, completedDaysJson: '[]', createdBy: userId },
         });
       }
       if (!previous) await db.labSetupCompletion.create({ data: { userId, path, preferences } });
+      else if (changed) await db.labSetupCompletion.update({ where: { userId }, data: { path, preferences } });
       return { status: 200, message: 'Reading setup saved', data: { userId, path, assignment } };
     }, { isolationLevel: 'Serializable' });
   } catch (error) {

@@ -79,6 +79,7 @@ export const resetTransporter = () => {
  * @param {string} params.to - Recipient email
  * @param {string} params.subject - Subject line
  * @param {string} params.html - HTML body
+ * @param {string} [params.text] - Explicit plain-text alternative
  * @param {string} [params.listUnsubscribe] - Unsubscribe URL
  * @returns {Object} Nodemailer mail options
  */
@@ -86,13 +87,12 @@ export const buildMailOptions = ({
   to,
   subject,
   html,
+  text,
   listUnsubscribe,
 }) => {
   const fromName = process.env.MAIL_FROM_NAME || "Exegesis Project";
   const fromEmail = process.env.MAIL_USERNAME;
   const supportEmail = process.env.MAIL_SUPPORT_EMAIL || fromEmail;
-
-  
   const headers = {};
   if (listUnsubscribe) {
     headers["List-Unsubscribe"] = `<${listUnsubscribe}>`;
@@ -103,16 +103,17 @@ export const buildMailOptions = ({
     from: `"${fromName}" <${fromEmail}>`,
     to,
     subject,
-   
-    // Plain-text fallback. It must describe the message, not just repeat the
-    // subject line, or some clients show an empty body.
-    text: html
-      ? html
-          .replace(/<style[\s\S]*?<\/style>/gi, "")
-          .replace(/<[^>]+>/g, " ")
-          .replace(/\s+/g, " ")
-          .trim()
-      : subject,
+    // Prefer the template's plain-text version so line breaks and labels stay
+    // readable. Legacy queued rows still fall back to stripping the HTML.
+    text: typeof text === "string" && text.trim()
+      ? text.trim()
+      : html
+          ? html
+              .replace(/<style[\s\S]*?<\/style>/gi, "")
+              .replace(/<[^>]+>/g, " ")
+              .replace(/\s+/g, " ")
+              .trim()
+          : subject,
     html,
     headers,
     // Reply-To so users can respond to support

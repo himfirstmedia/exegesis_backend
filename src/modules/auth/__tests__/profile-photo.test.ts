@@ -32,5 +32,8 @@ describe('profile photo validation', () => {
     expect(decodeImageUpload(png.toString('base64'), 'profilePhoto')).toMatchObject({
       extension: 'png',
     });
+    expect(decodeImageUpload(`data:image/png;base64,${png.toString('base64')}`, 'profilePhoto')).toMatchObject({
+      extension: 'png', buffer: png,
+    });
   });
 });

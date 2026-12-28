@@ -47,7 +47,7 @@ export async function recordRenewalFailure(db, user, subscription, event) {
     if (user.email && user.emailVerified) {
       const mail = emailTemplates.renewalFailed({ deadline, sandbox: stripeMode() === 'TEST' });
       await db.message.create({ data: { recipient: user.email, subject: mail.subject,
-        message: mail.html, status: 'PENDING', sendCount: 0n, createdOn: new Date() } });
+        message: mail.html, textMessage: mail.text, status: 'PENDING', sendCount: 0n, createdOn: new Date() } });
     }
   }
   return changes;

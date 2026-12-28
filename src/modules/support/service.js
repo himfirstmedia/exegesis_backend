@@ -189,6 +189,7 @@ export const notifyAdminsOfNewTicket = async (ticket, language) => {
         prisma.message.create({
           data: {
             message: template.html,
+            textMessage: template.text,
             recipient,
             subject: template.subject,
             status: "PENDING",

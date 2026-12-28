@@ -1,5 +1,12 @@
 import crypto from "crypto";
 
+// Shared by the auth service (row expiry) and email templates (copy), so the
+// message always states the real lifetime of the code.
+export const EMAIL_VERIFICATION_TTL_MINUTES = 24 * 60;
+export const EMAIL_VERIFICATION_TTL_MS = EMAIL_VERIFICATION_TTL_MINUTES * 60 * 1000;
+export const PASSWORD_RESET_TTL_MINUTES = 60;
+export const PASSWORD_RESET_TTL_MS = PASSWORD_RESET_TTL_MINUTES * 60 * 1000;
+
 // Keyed hash (HMAC-SHA256) for short-lived verification/reset codes.
 // A plain hash is brute-forceable for a 6-digit code, so the secret key
 // is required to recompute it. Deterministic, so we can still look a row

@@ -4,7 +4,7 @@ import { finishReadingSetup, setupPreferences } from '../readerSetup.js';
 jest.mock('../../../config/db.js', () => ({ prisma: {
   $transaction: jest.fn(),
   systemUser: { findUnique: jest.fn() },
-  labSetupCompletion: { findUnique: jest.fn(), create: jest.fn() },
+  labSetupCompletion: { findUnique: jest.fn(), create: jest.fn(), update: jest.fn() },
   readingPlan: { findUnique: jest.fn() },
   dailyAssignment: { findFirst: jest.fn() },
   userPlanProgress: { findUnique: jest.fn(), upsert: jest.fn() },
@@ -35,7 +35,11 @@ test('independent retries preserve one receipt and no session', async () => {
   expect(receipt.firstSessionId).toBeUndefined();
   prisma.labSetupCompletion.findUnique.mockResolvedValue(receipt);
   expect((await finishReadingSetup('a', request, 'read')).status).toBe(200);
-  expect((await finishReadingSetup('a', { ...request, chapter: 2 }, 'read')).status).toBe(409);
+  expect(prisma.labSetupCompletion.update).not.toHaveBeenCalled();
+  expect((await finishReadingSetup('a', { ...request, chapter: 2 }, 'read')).status).toBe(200);
+  expect(prisma.labSetupCompletion.update).toHaveBeenCalledTimes(1);
+  prisma.labSetupCompletion.findUnique.mockResolvedValue({ path: 'lab', firstSessionId: 'study' });
+  expect((await finishReadingSetup('a', request, 'read')).status).toBe(409);
   expect(prisma.labSetupCompletion.create).toHaveBeenCalledTimes(1);
 });
 
