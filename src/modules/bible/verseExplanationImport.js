@@ -170,7 +170,7 @@ const originalLanguageHeading = new RegExp(String.raw`^(Hebrew|Greek):\s*(.+),\s
 const originalNameHeading = new RegExp(String.raw`^(.+?)\s*[-–—]\s*(.+?)\s*,\s*${strongsReference}`, 'i');
 const annotatedName = new RegExp(String.raw`^(.+?)\s+\(strong['’]s\s+(${strongIdList})\)$`, 'i');
 const surfaceIdParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s+(${strongIdList})\s*\((.+)\):?$`, 'i');
-const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*:\s*(.*))?$`, 'i');
+const originalLanguageParenthetical = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(${strongsLabel}\s+(${strongIdList})\)(?:\s*(?::|[-–—])\s*(.*))?$`, 'i');
 // A comma note or a labeled definition may follow the Strong's ID on the same line.
 const originalLanguageNote = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(Hebrew|Greek):\s*(.+?)\s*\(([^()]+)\)\s*[-–—]\s*${strongsLabel}\s+(${strongIdList})(?:\s*,\s*(.+)|\s+(Meaning:\s*\S.*))$`, 'i');
 const originalLanguageInline = new RegExp(String.raw`^(.+?)\s+[-–—]\s*(?:(Hebrew|Greek)\s*:\s*)?(.+?)\s*\(([^()]+)\)\s*,\s*${strongsLabel}\s+(${strongIdList})(?:\s*:\s*(.*))?$`, 'i');

@@ -321,6 +321,21 @@ test('accepts parenthesized IDs, language labels, and inline word-study definiti
   expect(entry.wordStudies[2].customDefinition).toContain('Word Study Insight');
 });
 
+test('accepts a word-study definition separated by a dash after the Strong’s parenthetical', () => {
+  const text = document().replace(/Detailed Strong’s Concordance Word Study\n[\s\S]+?(?=\n1 Practical Applications)/, [
+    'Strong Concordance Word Study',
+    '● Opened – Greek: anoigō (Strong’s G455) – To open, unlock, or make accessible.',
+    'Next line of the definition.',
+  ].join('\n'));
+  const [entry] = parseExplanationDocument(text, { isVerse });
+  expect(entry.wordStudies).toEqual([{
+    surfaceText: 'Opened - anoigō',
+    strongsId: 'G455',
+    customDefinition: 'To open, unlock, or make accessible.\nNext line of the definition.',
+    sortOrder: 0,
+  }]);
+});
+
 test('imports inline word-study definitions and cross-reference quotations from numbered lists', () => {
   const text = document()
     .replace('Named (H7121 – Qara)\nMeaning: To call or name.', [
