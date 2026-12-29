@@ -58,7 +58,7 @@ describe('mobile verse actions', () => {
       exegesis: { explanationText: 'Explanation', applicationText: '', id: 13 },
       explanation: 'Duplicate', application: 'Legacy application',
       studyMetadata: { introduction: 'Intro', backgroundAuthor: 'Moses', backgroundContext: 'Book context',
-        backgroundBook: 'Unused book field', finalThoughts: 'Conclusion' },
+        backgroundBook: 'Book background', finalThoughts: 'Conclusion' },
       practicalApps: [{ applicationText: 'Other application' }], themes: [{ themeName: 'Theme' }],
       crossReferences: [{ commentary: 'Commentary' }],
       wordStudies: [{
@@ -76,9 +76,9 @@ describe('mobile verse actions', () => {
   it('returns only the Explain prose and folds legacy application into the visible field', async () => {
     const { source, fields } = await loadReaderSource(request('explain'));
     expect(bible.getVerseExplanation).toHaveBeenCalledWith({ ...params, lang: 'en' });
-    expect(fields).toEqual(['exegesis', 'studyMetadata']);
+    expect(fields).toEqual(['exegesis']);
     expect(source).toEqual({ bibleVersion: 'NKJV', exegesis: { explanationText: 'Explanation',
-      applicationText: 'Legacy application' }, studyMetadata: { introduction: 'Intro' } });
+      applicationText: 'Legacy application' } });
   });
 
   it.each([
@@ -92,10 +92,12 @@ describe('mobile verse actions', () => {
     expect(source.exegesis).toEqual({ explanationText: 'Legacy explanation', ...(applicationText && { applicationText }) });
   });
 
-  it('returns just the edition-specific Author and Book prose for Background', async () => {
+  it('returns introduction, author, book and context for Intro', async () => {
     const { source, fields } = await loadReaderSource(request('background'));
     expect(fields).toEqual(['studyMetadata']);
-    expect(source).toEqual({ bibleVersion: 'NKJV', studyMetadata: { backgroundAuthor: 'Moses', backgroundContext: 'Book context' } });
+    expect(source).toEqual({ bibleVersion: 'NKJV', studyMetadata: {
+      introduction: 'Intro', backgroundAuthor: 'Moses', backgroundBook: 'Book background', backgroundContext: 'Book context',
+    } });
   });
 
   it('keeps headings, visible meanings and citations, and only translates gloss and definition prose', async () => {

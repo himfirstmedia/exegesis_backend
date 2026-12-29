@@ -22,7 +22,6 @@ function explain(study) {
       ...(explanationText && { explanationText }),
       ...(applicationText && { applicationText }),
     } }),
-    ...(introduction && { studyMetadata: { introduction } }),
   };
 }
 
@@ -58,7 +57,9 @@ function wordStudy(item) {
 
 const project = {
   explain,
-  background: study => ({ studyMetadata: pick(study.studyMetadata, ['backgroundAuthor', 'backgroundContext']) }),
+  background: study => ({ studyMetadata: pick(study.studyMetadata, [
+    'introduction', 'backgroundAuthor', 'backgroundBook', 'backgroundContext',
+  ]) }),
   strongs: study => ({ wordStudies: (study.wordStudies || []).filter(Boolean).map(wordStudy) }),
 };
 
