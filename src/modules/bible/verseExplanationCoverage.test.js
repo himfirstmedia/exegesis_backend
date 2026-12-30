@@ -38,6 +38,31 @@ const verseNumbers = covered => Object.fromEntries(
 );
 
 describe('verse explanation coverage', () => {
+  test('credits distinct BSB verses by creator, leaving gaps and empty chapters unattributed', () => {
+    const { covered, contributors } = collectCoveredVerseSets([
+      { bookName: 'Psalm', chapter: 9, verseNumber: 1, verseEnd: 3, createdBy: 'a' },
+      { bookName: 'Psalms', chapter: 9, verseNumber: 1, createdBy: 'a' },
+      { bookName: 'Psalms', chapter: 1, verseNumber: 2, createdBy: 'b' },
+      { bookName: 'Psalms', chapter: 1, verseNumber: 1, createdBy: 'a' },
+      { bookName: 'Genesis', chapter: 1, verseNumber: 1, createdBy: null },
+    ]);
+    const users = new Map([
+      ['a', { firstName: 'Mary', lastName: 'Ann' }],
+      ['b', { email: 'b@example.org' }],
+    ]);
+    const [genesis, psalms] = summarizeCoverage(expected, covered, { contributors, users }).books;
+    expect(psalms.contributors).toEqual([
+      { id: 'a', name: 'Mary Ann', count: 2 },
+      { id: 'b', name: 'b@example.org', count: 1 },
+    ]);
+    expect(psalms.chapters[0].contributors).toMatchObject([
+      { id: 'a', count: 1, verses: [1] }, { id: 'b', count: 1, verses: [2] },
+    ]);
+    expect(psalms.chapters[1]).toMatchObject({ missing: [4], contributors: [{ id: 'a', verses: [1] }] });
+    expect(genesis.contributors[0].name).toBe('Unknown creator');
+    expect(genesis.chapters[1].contributors).toEqual([]);
+  });
+
   test('parses the expected verse sets from the bundled edition', () => {
     expect([...expected.keys()]).toEqual(['Genesis', 'Psalms']);
     expect([...expected.get('Genesis').keys()]).toEqual([1, 2]);

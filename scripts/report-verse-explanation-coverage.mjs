@@ -34,6 +34,7 @@ const help = `Usage: npm run report:verse-explanations -- [options]
 
 Compares stored verse explanations with every verse in the bundled BSB edition.
 A chapter or book is complete only when every expected BSB verse is present.
+Contributors are the recorded creators of existing explanations, not assignees.
 
 Options:
   --book "<name>"      Limit detail to one or more comma-separated books
@@ -88,19 +89,70 @@ const requestedBooks = options.books.length
   })
   : [];
 
+function addedBy({ contributors, chapter }) {
+  if (!contributors.length) return 'No entries';
+  return contributors.map(({ name, count, verses }) =>
+    chapter && contributors.length > 1
+      ? `${name} (vv. ${formatVerseRanges(verses)})`
+      : `${name} (${count})`).join('; ');
+}
+
+function missingReport(books, { partial, books: selected }) {
+  const groups = books.map(book => ({
+    name: book.bookName,
+    chapters: book.chapters.filter(c => !c.complete && (!partial || c.coveredVerses > 0)),
+  })).filter(group => group.chapters.length);
+  const count = (n, noun) => `${n.toLocaleString('en-US')} ${noun}${n === 1 ? '' : 's'}`;
+  const total = chapters => chapters.reduce((sum, c) => sum + c.missingVerses, 0);
+  const chapters = groups.flatMap(group => group.chapters);
+  const lines = [partial ? 'Missing verse explanations — partially completed chapters' : 'Missing verse explanations (BSB)'];
+  if (selected.length) lines.push(`Books selected: ${books.map(b => b.bookName).join(', ')}`);
+  if (!chapters.length) {
+    lines.push(partial ? 'No partially completed chapters with gaps.' : 'No missing verses.');
+    return lines;
+  }
+  lines.push(`${count(total(chapters), 'verse')} missing across ${count(chapters.length, 'chapter')} in ${count(groups.length, 'book')}.`);
+  if (partial) lines.push('Chapters with no explanations are excluded.');
+  lines.push('Contributors added existing explanations. Example: 4–7 means verses 4 through 7.');
+
+  const totalHeading = 'Total Missing';
+  const row = (chapter, missing, amount, names) =>
+    `  ${chapter.padEnd(9)}${missing.padEnd(24)}${amount.padStart(totalHeading.length)}   ${names}`.trimEnd();
+  for (const group of groups) {
+    lines.push('', `${group.name} — ${count(total(group.chapters), 'verse')} missing`);
+    lines.push(row('Chapter', 'Missing verses', totalHeading, 'Contributors'));
+    for (const c of group.chapters) {
+      const ranges = formatVerseRanges(c.missing);
+      const missing = c.coveredVerses ? ranges : `All (${ranges})`;
+      const names = c.contributors.map(person => person.name).join(', ') || 'Not started';
+      if (missing.length > 22) {
+        lines.push(row(String(c.chapter), 'See below', String(c.missingVerses), names), `           ${missing}`);
+      } else {
+        lines.push(row(String(c.chapter), missing, String(c.missingVerses), names));
+      }
+    }
+  }
+  return lines;
+}
+
 const [xml, rows, database] = await Promise.all([
   readFile(BSB_XML, 'utf8'),
   prisma.verseExplanation.findMany({
-    select: { bookName: true, chapter: true, verseNumber: true, verseEnd: true },
+    select: { bookName: true, chapter: true, verseNumber: true, verseEnd: true, createdBy: true },
   }),
   prisma.$queryRaw`SELECT current_database() AS name, host(inet_server_addr()) AS address`,
 ]);
 
 try {
   const expected = buildExpectedVerseSets(xml);
-  const { covered, unknownBooks } = collectCoveredVerseSets(rows);
+  const { covered, unknownBooks, contributors } = collectCoveredVerseSets(rows);
+  const creators = await prisma.systemUser.findMany({
+    where: { id: { in: [...new Set(rows.map(row => row.createdBy).filter(Boolean))] } },
+    select: { id: true, firstName: true, lastName: true, email: true },
+  });
+  const users = new Map(creators.map(user => [user.id, user]));
   const rowAudit = auditStoredVerseRows(rows, expected);
-  const summary = summarizeCoverage(expected, covered, { books: requestedBooks });
+  const summary = summarizeCoverage(expected, covered, { books: requestedBooks, contributors, users });
   const source = path.relative(path.join(here, '..'), BSB_XML);
 
   const databaseLabel = database[0]?.name
@@ -120,7 +172,7 @@ try {
   } else {
     const number = value => Math.round(value).toLocaleString('en-US');
     const percent = summary.coveredPercent.toFixed(2);
-    const lines = [
+    const lines = options.missing ? missingReport(summary.books, options) : [
       'Verse explanation coverage (BSB)',
       `Source: ${source}`,
       `Database: ${databaseLabel}`,
@@ -128,6 +180,7 @@ try {
       `Covered: ${number(summary.coveredVerses)} / ${number(summary.expectedVerses)} verses (${percent}%)`,
       `Chapters: ${number(summary.completeChapters)} / ${number(summary.expectedChapters)} complete`,
       `Books: ${number(summary.completeBooks)} / ${number(summary.expectedBooks)} complete`,
+      'Added by: creators of existing BSB verses (counts or verse ranges).',
     ];
 
     if (unknownBooks.size) {
@@ -145,80 +198,44 @@ try {
       }
     }
 
-    if (requestedBooks.length) {
+    if (!options.missing && requestedBooks.length) {
       for (const book of summary.books) {
-        const chaptersToShow = book.chapters.filter(chapter =>
-          !chapter.complete && (!options.partial || chapter.coveredVerses > 0));
         lines.push(
           '',
           `${book.bookName}: ${number(book.coveredVerses)} / ${number(book.expectedVerses)} verses, ` +
           `${book.completeChapters} / ${book.expectedChapters} chapters${book.complete ? ' — complete' : ''}`,
+          `  by: ${addedBy(book)}`,
         );
-        const chapters = options.missing ? chaptersToShow : book.chapters;
-        if (!chapters.length) {
-          lines.push(options.partial
-            ? '  No partially covered chapters with gaps.'
-            : '  No missing chapters.');
-          continue;
-        }
-        for (const chapter of chapters) {
+        for (const chapter of book.chapters) {
           const detail = chapter.complete
             ? `complete (${chapter.expectedVerses}/${chapter.expectedVerses})`
-            : `missing ${chapter.missingVerses}/${chapter.expectedVerses}` +
-              (options.missing ? ` — verse${chapter.missingVerses === 1 ? '' : 's'} ${formatVerseRanges(chapter.missing)}` : '');
-          lines.push(`  ${book.bookName} ${chapter.chapter}: ${detail}`);
+            : `missing ${chapter.missingVerses}/${chapter.expectedVerses}`;
+          lines.push(`  ${book.bookName} ${chapter.chapter}: ${detail} | by: ${addedBy(chapter)}`);
           if (chapter.extraVerses) {
             lines.push(`    outside BSB: ${formatVerseRanges(chapter.extra)}`);
           }
         }
       }
-    } else {
+    } else if (!options.missing) {
       const complete = summary.books.filter(book => book.complete);
       const incomplete = summary.books.filter(book => !book.complete);
-      if (options.partial) {
-        const partialChapters = incomplete.flatMap(book =>
-          book.chapters
-            .filter(chapter => !chapter.complete && chapter.coveredVerses > 0)
-            .map(chapter => ({ bookName: book.bookName, ...chapter })),
-        );
-        lines.push('', `Partially covered chapters with missing BSB verses (${partialChapters.length}):`);
-        if (!partialChapters.length) {
-          lines.push('  None.');
-        } else {
-          for (const chapter of partialChapters) {
-            lines.push(
-              `  ${chapter.bookName} ${chapter.chapter}: ${formatVerseRanges(chapter.missing)} ` +
-              `(${chapter.coveredVerses}/${chapter.expectedVerses} covered)`,
-            );
-          }
-        }
+      lines.push(
+        '',
+        `Complete books (${complete.length}):`,
+        ...complete.map(book => `  ${book.bookName.padEnd(25)} ${addedBy(book)}`),
+        '',
+        `Incomplete books (${incomplete.length}):`,
+      );
+      if (!incomplete.length) {
+        lines.push('  None.');
       } else {
-        if (!options.missing) {
+        lines.push('  Book                       Chapters        Verses          Missing  Added by');
+        for (const book of incomplete) {
           lines.push(
-            '',
-            `Complete books (${complete.length}): ${complete.map(book => book.bookName).join(', ') || 'none'}`,
+            `  ${book.bookName.padEnd(25)} ${String(`${book.completeChapters}/${book.expectedChapters}`).padStart(8)} ` +
+            `${String(`${book.coveredVerses}/${book.expectedVerses}`).padStart(15)} ` +
+            `${String(book.missingVerses).padStart(9)}  ${addedBy(book)}`,
           );
-        }
-        lines.push('', `Incomplete books (${incomplete.length}):`);
-        if (!incomplete.length) {
-          lines.push('  None.');
-        } else {
-          lines.push('  Book                       Chapters        Verses          Missing');
-          for (const book of incomplete) {
-            lines.push(
-              `  ${book.bookName.padEnd(25)} ${String(`${book.completeChapters}/${book.expectedChapters}`).padStart(8)} ` +
-              `${String(`${book.coveredVerses}/${book.expectedVerses}`).padStart(15)} ` +
-              `${String(book.missingVerses).padStart(9)}`,
-            );
-          }
-        }
-        if (options.missing) {
-          lines.push('', 'Missing BSB verse numbers by chapter:');
-          for (const book of incomplete) {
-            for (const chapter of book.chapters.filter(item => !item.complete)) {
-              lines.push(`  ${book.bookName} ${chapter.chapter}: ${formatVerseRanges(chapter.missing)}`);
-            }
-          }
         }
       }
     }

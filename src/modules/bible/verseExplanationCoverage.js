@@ -30,6 +30,7 @@ export function buildExpectedVerseSets(xml) {
  */
 export function collectCoveredVerseSets(rows) {
   const covered = new Map();
+  const contributors = new Map();
   const unknownBooks = new Set();
   for (const row of rows) {
     const bookName = canonicalBook(row.bookName);
@@ -53,9 +54,18 @@ export function collectCoveredVerseSets(rows) {
       verses = new Set();
       chapters.set(chapter, verses);
     }
-    for (let verse = start; verse <= end; verse += 1) verses.add(verse);
+    const key = `${bookName}|${chapter}`;
+    if (!contributors.has(key)) contributors.set(key, new Map());
+    const creators = contributors.get(key);
+    const id = row.createdBy || null;
+    if (!creators.has(id)) creators.set(id, new Set());
+    const added = creators.get(id);
+    for (let verse = start; verse <= end; verse += 1) {
+      verses.add(verse);
+      added.add(verse);
+    }
   }
-  return { covered, unknownBooks };
+  return { covered, unknownBooks, contributors };
 }
 
 /** "3–5, 9" for [3, 4, 5, 9]; "" when the list is empty. */
@@ -115,7 +125,11 @@ export function auditStoredVerseRows(rows, expected) {
   };
 }
 
-export function summarizeCoverage(expected, covered, { books } = {}) {
+function byContribution(a, b) {
+  return b.count - a.count || a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id));
+}
+
+export function summarizeCoverage(expected, covered, { books, contributors, users = new Map() } = {}) {
   const requested = books?.length ? new Set(books) : null;
   const summary = {
     expectedVerses: 0,
@@ -141,6 +155,7 @@ export function summarizeCoverage(expected, covered, { books } = {}) {
       chapters: [],
     };
 
+    const bookCreators = new Map();
     for (const [chapter, expectedVerses] of chapters) {
       const stored = covered.get(bookName)?.get(chapter) ?? new Set();
       const missing = [...expectedVerses].filter(verse => !stored.has(verse));
@@ -155,6 +170,23 @@ export function summarizeCoverage(expected, covered, { books } = {}) {
         extra,
         complete: missing.length === 0,
       };
+      if (contributors) {
+        chapterSummary.contributors = [];
+        for (const [id, added] of contributors.get(`${bookName}|${chapter}`) ?? []) {
+          const verses = [...added].filter(v => expectedVerses.has(v)).sort((a, b) => a - b);
+          if (!verses.length) continue;
+          if (!bookCreators.has(id)) {
+            const user = users.get(id);
+            const name = [user?.firstName, user?.lastName].map(s => s?.trim()).filter(Boolean).join(' ')
+              || user?.email || (id ? `Unknown user (${id})` : 'Unknown creator');
+            bookCreators.set(id, { id, name, count: 0 });
+          }
+          const creator = bookCreators.get(id);
+          creator.count += verses.length;
+          chapterSummary.contributors.push({ ...creator, count: verses.length, verses });
+        }
+        chapterSummary.contributors.sort((a, b) => a.verses[0] - b.verses[0] || byContribution(a, b));
+      }
       book.chapters.push(chapterSummary);
       book.expectedChapters += 1;
       book.expectedVerses += expectedVerses.size;
@@ -164,6 +196,7 @@ export function summarizeCoverage(expected, covered, { books } = {}) {
       else book.complete = false;
     }
 
+    if (contributors) book.contributors = [...bookCreators.values()].sort(byContribution);
     book.complete = book.complete && book.expectedChapters > 0;
     summary.books.push(book);
     summary.expectedBooks += 1;
