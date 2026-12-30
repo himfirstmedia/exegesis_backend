@@ -23,11 +23,10 @@ const currentAccess = async (id, minimumTier, accountAccess) => {
     (free ? { subscriptionTier: 'free', accessExpiresAt: null } : user);
 };
 
-export const requireTier = (minimumTier) => {
+export const requireTier = (minimumTier, { allowAdmin = true } = {}) => {
   return async (req, res, next) => {
     try {
-      // Admin users bypass subscription checks entirely
-      if (Number(req.user?.userRole) === 1) return next();
+      if (allowAdmin && Number(req.user?.userRole) === 1) return next();
       if (!req.user?.id) return res.status(401).json({ returnCode: 401, returnMessage: 'Sign in required' });
 
       const user = await currentAccess(req.user.id, minimumTier, req.accountAccess);

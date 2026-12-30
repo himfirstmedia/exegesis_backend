@@ -8,6 +8,20 @@ import { prisma } from '../config/db.js';
 import { requireTier, checkTier } from './gating.middleware.js';
 const response = () => { const res = { status: jest.fn(), json: jest.fn() }; res.status.mockReturnValue(res); return res; };
 beforeEach(() => jest.clearAllMocks());
+test.each([
+  ['free', null, false],
+  ['individual', new Date(0), false],
+  ['family_monthly', new Date(Date.now() + 60000), true],
+  ['group', null, true],
+])('licensed Bible checks %s even with admin role', async (subscriptionTier, accessExpiresAt, allowed) => {
+  const res = response();
+  const next = jest.fn();
+  await requireTier('individual', { allowAdmin: false })({
+    user: { id: 'u', userRole: 1 }, accountAccess: { subscriptionTier, accessExpiresAt },
+  }, res, next);
+  expect(next).toHaveBeenCalledTimes(allowed ? 1 : 0);
+  if (!allowed) expect(res.status).toHaveBeenCalledWith(403);
+});
 test.each(['unknown', '__proto__', 'toString'])('unknown tier %s fails closed', async subscriptionTier => {
   prisma.systemUser.findUnique.mockResolvedValue({ subscriptionTier, accessExpiresAt: null });
   const res = response(); const next = jest.fn();

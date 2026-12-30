@@ -1,4 +1,5 @@
 import fs from 'fs';
+import { apiBibleCatalog, isApiBible, readApiBibleChapter } from './apiBible.js';
 import path from 'path';
 import { translateText } from "../../utils/translator.js";
 import { formatApiResponse } from "../../utils/helpers.js";
@@ -11,6 +12,7 @@ import {
   getVerses,
   getVersesBatch,
   getVerse,
+  selectChapterVerse,
   searchVerses,
   searchXmlVerses,
   getChapterRange,
@@ -29,9 +31,49 @@ import {
   translateChapterHeadings,
 } from "./translation.js";
 
+// Keep provider text out of XML discovery, downloads, study jobs and bulk reading.
+export const onlineEdition = async (req, res, next) => {
+  const { translationId, operation } = req.params;
+  if (!isApiBible(translationId)) return next();
+  res.setHeader('Cache-Control', 'private, no-store');
+  const fail = (status, message) => res.status(status).json({ success: false, message });
+  const ok = data => res.json({ success: true, data });
+  const edition = apiBibleCatalog(req).find(row => row.id === translationId);
+  if (!edition) return fail(403, 'Edition unavailable');
+  if (!operation || operation === 'metadata') return ok(edition);
+  if (req.method !== 'POST' || !['books', 'books-with-max', 'chapters', 'verse', 'verses', 'verses-batch'].includes(operation)) {
+    return fail(403, 'Operation unavailable for online editions');
+  }
+  try {
+    // These three English editions use the same 66-book chapter navigation.
+    const books = await getBooksWithMaxChapters('Berean');
+    if (operation === 'books' || operation === 'books-with-max') return ok(books);
+    const { bookName, chapter, chapters, verseNumber } = req.body || {};
+    const book = books.find(row => row.bookName.toLowerCase() === String(bookName).trim().toLowerCase());
+    if (!book) return fail(400, 'Invalid book');
+    if (operation === 'chapters') {
+      return ok({ bookName: book.bookName, bookNumber: book.bookNumber,
+        chapters: Array.from({ length: book.chaptersCount }, (_, i) => ({ chapterNumber: i + 1 })) });
+    }
+    const batch = operation === 'verses-batch';
+    if (batch && (!Array.isArray(chapters) || chapters.length !== 1)) return fail(400, 'Request one chapter');
+    const number = Number(batch ? chapters[0] : chapter);
+    if (!Number.isInteger(number) || number < 1 || number > book.chaptersCount) return fail(400, 'Invalid chapter');
+    if (operation === 'verse' && (!Number.isInteger(Number(verseNumber)) || Number(verseNumber) < 1)) {
+      return fail(400, 'Invalid verse');
+    }
+    const result = await readApiBibleChapter(req, translationId, book, number);
+    if (operation === 'verse') return ok(selectChapterVerse(result, Number(verseNumber)));
+    return ok(batch ? [result] : result);
+  } catch (error) {
+    if (error.message === 'Verse not found') return fail(404, error.message);
+    return fail(503, 'Online edition temporarily unavailable');
+  }
+};
+
 export const listTranslations = async (req, res) => {
   try {
-    const translations = await getAllTranslations(await readBibleDownloadSettings());
+    const translations = (await getAllTranslations(await readBibleDownloadSettings())).concat(apiBibleCatalog(req));
     res.setHeader('Cache-Control', 'no-store');
     return res.status(200).json({
       success: true,
@@ -815,7 +857,7 @@ export const searchFTS = async (req, res) => {
 export const listCatalog = async (req, res) => {
   try {
     const { language, search } = req.query;
-    let catalog = getCatalog(await readBibleDownloadSettings());
+    let catalog = getCatalog(await readBibleDownloadSettings()).concat(apiBibleCatalog(req));
     if (language && language !== 'all') {
       catalog = catalog.filter((c) => c.language === language);
     }

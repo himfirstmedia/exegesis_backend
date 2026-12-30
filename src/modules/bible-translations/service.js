@@ -873,18 +873,19 @@ export const getVerses = async (id, bookName, chapterNumber) => {
 
 export const getVerse = async (id, bookName, chapter, verseNumber) => {
   const verses = await getVerses(id, bookName, chapter);
-  const verse = verses.verses.find(v => v.verseNumber === verseNumber);
+  return selectChapterVerse(verses, verseNumber);
+};
+
+export const selectChapterVerse = (verses, verseNumber) => {
+  const verse = verses.verses.find(v => v.verseNumber === verseNumber ||
+    (v.verseNumber < verseNumber && v.endVerse >= verseNumber));
 
   if (!verse) {
     throw new Error('Verse not found');
   }
 
-  return {
-    ...verse,
-    bookNumber: verses.bookNumber,
-    bookName,
-    chapterNumber: chapter
-  };
+  const { verses: _rows, ...metadata } = verses;
+  return { ...metadata, ...verse };
 };
 
 export const searchVerses = async (id, query, limit = 50) => {

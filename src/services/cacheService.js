@@ -248,7 +248,23 @@ const recoverStaleLock = async (name) => {
   }
 };
 
-export const cache = { get, set, getOrSet, del, acquireLock, recoverStaleLock, isReady: () => ready,
+// One shared counter per provider billing period, independent of application workers.
+const reserveQuota = async (key, limit, resetAt) => {
+  if (!ready || !Number.isSafeInteger(limit) || limit < 1 ||
+      !Number.isSafeInteger(resetAt) || resetAt <= Date.now()) return false;
+  try {
+    const used = await getClient().eval(`
+      local used = redis.call('INCR', KEYS[1])
+      if used == 1 then redis.call('PEXPIREAT', KEYS[1], ARGV[1]) end
+      return used
+    `, 1, `quota:${key}:${resetAt}`, resetAt);
+    return used <= limit;
+  } catch {
+    return false;
+  }
+};
+
+export const cache = { get, set, getOrSet, del, acquireLock, recoverStaleLock, reserveQuota, isReady: () => ready,
   // CLI builders start immediately after import, before the eager connection
   // may be ready. Let them wait for Redis before acquiring distributed locks.
   waitUntilReady: async () => {
