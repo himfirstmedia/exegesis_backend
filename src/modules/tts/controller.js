@@ -18,7 +18,7 @@ export const speak = async (req, res) => {
     const pronunciationProvider = requireLanguage === true ? ttsService.getPronunciationProvider(requestedLanguage) : null;
     const result = await ttsService.synthesize(
       text,
-      pronunciationProvider === "lordsbook" && /^en(?:[-_]|$)/i.test(requestedLanguage.trim()) ? "bm_george" : voiceId,
+      voiceId || (pronunciationProvider === "lordsbook" ? "bm_george" : undefined),
       clampedSpeed,
       pronunciationProvider || provider,
       requestedLanguage,
