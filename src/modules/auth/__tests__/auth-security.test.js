@@ -338,18 +338,25 @@ describe("verify-code issues a password-set proof", () => {
   });
 });
 
-test("changing the profile email requires verification of the new address", async () => {
+test("profile updates cannot change the account email", async () => {
   prisma.systemUser.findUnique.mockResolvedValueOnce({ ...existingUser, emailVerified: true });
-  prisma.systemUser.findFirst.mockResolvedValueOnce(null);
-  prisma.systemUser.update.mockResolvedValueOnce({});
+  prisma.systemUser.update.mockClear();
 
   const result = await updateCurrentUser(existingUser.id, { email: " New@Example.com " });
 
+  expect(result.status).toBe(400);
+  expect(prisma.systemUser.update).not.toHaveBeenCalled();
+});
+
+test("a full profile can update other fields without rewriting the email or verification", async () => {
+  prisma.systemUser.findUnique.mockResolvedValueOnce({ ...existingUser, emailVerified: true });
+  prisma.systemUser.update.mockResolvedValueOnce({});
+  const result = await updateCurrentUser(existingUser.id, { email: existingUser.email, firstName: "Jane" });
   expect(result.status).toBe(200);
-  expect(prisma.systemUser.update).toHaveBeenLastCalledWith({
-    where: { id: existingUser.id },
-    data: expect.objectContaining({ email: "new@example.com", emailVerified: false }),
-  });
+  const { data } = prisma.systemUser.update.mock.lastCall[0];
+  expect(data.firstName).toBe("Jane");
+  expect(data).not.toHaveProperty("email");
+  expect(data).not.toHaveProperty("emailVerified");
 });
 
 describe("tokens and codes are not predictable", () => {

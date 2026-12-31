@@ -874,16 +874,10 @@ export const updateCurrentUser = async (userId, data) => {
   if (data.dateOfBirth && !isNaN(Date.parse(data.dateOfBirth))) updateData.dateOfBirth = new Date(data.dateOfBirth);
   if (data.gender) updateData.gender = data.gender;
   if (data.maritalStatus !== undefined) updateData.maritalStatus = data.maritalStatus;
-  const newEmail = typeof data.email === "string" ? data.email.trim().toLowerCase() : "";
-  if (newEmail && newEmail !== user.email.toLowerCase()) {
-    const existingEmail = await prisma.systemUser.findFirst({
-      where: { email: newEmail, id: { not: user.id } },
-    });
-    if (existingEmail) {
-      return { status: 400, message: "Email already exists" };
-    }
-    updateData.email = newEmail;
-    updateData.emailVerified = false;
+  // Older clients submit the full profile, including the read-only address.
+  if (data.email !== undefined && (typeof data.email !== "string" ||
+      data.email.trim().toLowerCase() !== (user.email ?? "").trim().toLowerCase())) {
+    return { status: 400, message: "Email cannot be changed in profile settings" };
   }
   if (data.phoneNumber) updateData.phoneNumber = data.phoneNumber;
   if (data.alternativePhone !== undefined) updateData.alternativePhone = data.alternativePhone;
