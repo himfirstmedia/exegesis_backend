@@ -152,13 +152,36 @@ export const getAllReadingPlans = async (data, userId = null, isadmin = false) =
         where: whereClause,
         skip: offset,
         take: pageSizeNum,
-        orderBy: { createdOn: "desc" },
+        orderBy: [{ createdOn: "desc" }, { planId: "desc" }],
       }),
       prisma.readingPlan.count({ where: whereClause }),
     ]);
     plans = result[0];
     totalCount = result[1];
     await cache.set('reading-plans', cacheKey, { plans, totalCount }, 60);
+  }
+
+  // Translate one card from the same visibility-scoped catalogue. Progress
+  // is loaded separately once, not for each card.
+  if (typeof data.translatePlanId === 'string' && lang !== 'en') {
+    const plan = plans.find(row => String(row.planId) === data.translatePlanId);
+    if (!plan) return { status: 404, message: "Reading plan not found" };
+    try {
+      const options = { throwOnFailure: true, retryUnchanged: true, qualityRetry: true, rejectUntranslated: true };
+      const [[title, description], [localized]] = await Promise.all([
+        translateMany([plan.title || '', plan.description || ''], lang, options),
+        localizePlanLabels([plan], lang, options),
+      ]);
+      if ((plan.title && !title?.trim()) || (plan.description && !description?.trim())) {
+        throw new Error('Incomplete translation');
+      }
+      return {
+        status: 200, message: "Reading plan translated",
+        data: serializeBigInt({ plans: [{ ...localized, title, description, contentLanguage: lang }] }),
+      };
+    } catch {
+      return { status: 503, message: "Reading plan translation unavailable" };
+    }
   }
 
   let userProgressList = [];

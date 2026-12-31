@@ -395,6 +395,9 @@ export const translateMany = async (texts = [], lang = "en", options = {}) => {
 
     results.push(...translated);
   }
+  if (options.rejectUntranslated && results.some((value, index) => isLikelyUntranslated(texts[index], value))) {
+    throw new Error("Translation provider returned source prose");
+  }
   if (options.requireChanged && options.throwOnFailure &&
       results.some((value, index) => texts[index] && (!value?.trim() || isUnchanged(texts[index], value)))) {
     throw new Error("Translation provider returned incomplete or unchanged text");

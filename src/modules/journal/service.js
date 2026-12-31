@@ -41,6 +41,7 @@ const localizeJournalEntries = async (
   records,
   requestedLanguage,
   textFields = JOURNAL_ENTRY_TEXT_FIELDS,
+  singleCard = false,
 ) => {
   const language = normalizeLanguage(requestedLanguage ?? "en");
   const isList = Array.isArray(records);
@@ -89,9 +90,10 @@ const localizeJournalEntries = async (
           throwOnFailure: true,
           retryUnchanged: true,
           qualityRetry: true,
+          ...(singleCard ? { rejectUntranslated: true } : {}),
         }).catch(() => null),
         new Promise((resolve) => {
-          timeout = setTimeout(() => resolve(null), getTranslationTimeoutMs());
+          timeout = setTimeout(() => resolve(null), singleCard ? 24000 : getTranslationTimeoutMs());
         }),
       ]).finally(() => clearTimeout(timeout));
 
@@ -407,7 +409,7 @@ export const getAllJournalEntries = async (data, userId) => {
       where: whereClause,
       skip: offset,
       take: pageSizeNum,
-      orderBy,
+      orderBy: [orderBy, { id: sort === "oldest" ? "asc" : "desc" }],
       // The author name is shown on journal cards. Select only public profile
       // fields so the list never exposes account data.
       include: {
@@ -432,6 +434,7 @@ export const getAllJournalEntries = async (data, userId) => {
     entries,
     lang,
     JOURNAL_LIST_TEXT_FIELDS,
+    pageSizeNum === 1,
   );
 
   return {
@@ -1836,7 +1839,7 @@ export const getPublicEntries = async (data, userId) => {
       where: whereClause,
       skip: offset,
       take: pageSizeNum,
-      orderBy: { createdOn: "desc" },
+      orderBy: [{ createdOn: "desc" }, { id: "desc" }],
       include: {
         user: {
           select: {
@@ -1882,6 +1885,7 @@ export const getPublicEntries = async (data, userId) => {
         enriched,
         lang,
         JOURNAL_LIST_TEXT_FIELDS,
+        pageSizeNum === 1,
       ),
       totalCount,
       page: pageNum,

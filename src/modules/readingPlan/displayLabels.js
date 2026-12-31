@@ -10,7 +10,7 @@ const levels = new Map(Object.entries({
   beginner: 'Beginner', intermediate: 'Intermediate', advanced: 'Advanced',
 }));
 
-export async function localizePlanLabels(plans, lang) {
+export async function localizePlanLabels(plans, lang, options) {
   if (!lang || lang === 'en' || !plans.length) return plans;
   const labels = plans.map(plan => ({
     displayCategory: categories.get(plan?.category?.toLowerCase()) || plan?.category,
@@ -18,7 +18,7 @@ export async function localizePlanLabels(plans, lang) {
   }));
   const sources = [...new Set(labels.flatMap(row => Object.values(row)).filter(Boolean))];
   if (!sources.length) return plans;
-  const values = await translateMany(sources, lang);
+  const values = options ? await translateMany(sources, lang, options) : await translateMany(sources, lang);
   const lookup = new Map(sources.map((source, i) => [source, values[i] || source]));
   return plans.map((plan, i) => plan && {
     ...plan,
